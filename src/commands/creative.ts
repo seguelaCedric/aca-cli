@@ -240,20 +240,75 @@ export function registerCreative(program: Command): void {
       output(d.rows.map((r: Json) => ({ [o.by]: r.group_key, label: one(r.label, 40), posts: r.posts, impressions: r.impressions, lift: r.avg_lift, best: r.best_lift, confident: r.confident ? 'yes' : 'no' })));
     });
 
+  // --- research: competitor ads and reviews (Apify, quote first) -------------------------
+  const rs = cr.command('research').description('Competitor ads and reviews via Apify: quote first, nothing runs until you confirm');
+  rs.command('quote')
+    .description('Quote a scrape (nothing runs, nothing is charged)')
+    .requiredOption('--source <s>', 'meta_ad_library, trustpilot, g2 or google_maps')
+    .option('--competitor <c>', 'Competitor id, name or domain (omit for your own reviews)')
+    .option('--target <t>', 'Facebook page URL or brand / domain / G2 slug / Google Maps place URL (remembered after a run)')
+    .option('--max <n>', 'Max ads or reviews')
+    .option('--focus <f>', 'Reviews: complaints (1-3 stars), praise or all')
+    .option('--json', 'Emit JSON')
+    .action(async (o: Json) => {
+      const d = await fnRequest<Json>('POST', FN, { resource: 'scrapes' }, { source: o.source, competitor: o.competitor, target: o.target, max_items: o.max ? Number(o.max) : undefined, focus: o.focus });
+      if (o.json) return output(d, { json: true });
+      console.log(`${d.what}\nQuote: $${d.quote_usd} (${d.price})\n\nRun it: aca creative research confirm ${d.scrape.id}`);
+    });
+  rs.command('confirm').argument('<id>').description('Start a quoted scrape, capped at its quote')
+    .action(async (id: string) => {
+      const d = await fnRequest<Json>('POST', FN, { resource: 'scrapes', id, action: 'confirm' }, {});
+      console.log(`Running (${d.scrape.source}, up to $${d.scrape.quote_usd}). Check with: aca creative research ls`);
+    });
+  rs.command('cancel').argument('<id>').action(async (id: string) => output(await fnRequest('POST', FN, { resource: 'scrapes', id, action: 'cancel' }, {}), { json: true }));
+  rs.command('ls').description('Recent scrapes with quote and real cost').option('--json', 'Emit JSON')
+    .action(async (o: Json) => {
+      const d = await fnRequest<Json>('GET', FN, { resource: 'scrapes' });
+      if (o.json) return output(d, { json: true });
+      output(d.scrapes.map((s: Json) => ({ id: s.id, source: s.source, whose: s.whose === 'own' ? 'us' : one(s.target_label, 20), status: s.status, items: s.items_ingested, quote: `$${s.quote_usd}`, spent: s.cost_usd === null ? '' : `$${s.cost_usd}` })));
+    });
+  cr.command('competitor-ads')
+    .description('Competitor ads, longest-running first (proven = ran 90+ days)')
+    .option('--competitor <c>')
+    .option('--proven', 'Only ads that ran 90+ days')
+    .option('--limit <n>', 'Max rows', '40')
+    .option('--json', 'Emit JSON')
+    .action(async (o: Json) => {
+      const d = await fnRequest<Json>('GET', FN, { resource: 'competitor-ads', competitor: o.competitor, proven: o.proven ? 'true' : undefined, limit: o.limit });
+      if (o.json) return output(d, { json: true });
+      output(d.ads.map((a: Json) => ({ id: a.id, competitor: one(a.competitor, 18), days: a.days_running ?? '', proven: a.proven ? 'yes' : '', live: a.is_active ? 'yes' : '', format: a.display_format ?? '', copy: one(a.title ?? a.body, 70) })));
+      console.error(`\n${d.proven} proven of ${d.total}.`);
+    });
+  cr.command('reviews')
+    .description("Scraped reviews (ours and competitors')")
+    .option('--whose <w>', 'own or competitor')
+    .option('--unmined', 'Only reviews no quotes were pulled from')
+    .option('--limit <n>', 'Max rows', '50')
+    .option('--json', 'Emit JSON')
+    .action(async (o: Json) => {
+      const d = await fnRequest<Json>('GET', FN, { resource: 'reviews', whose: o.whose, unmined: o.unmined ? 'true' : undefined, limit: o.limit });
+      if (o.json) return output(d, { json: true });
+      output(d.reviews.map((r: Json) => ({ platform: r.platform, about: r.whose === 'own' ? 'us' : one(r.subject, 16), rating: r.rating ?? '', review: one(r.body, 90) })));
+      console.error(`\n${d.unmined} not mined yet. Pull quotes: aca creative generate --mode voc`);
+    });
+
   // --- generation in ACA + concepts -------------------------------------------------
   cr.command('generate')
-    .description('Have the strategist write ideas in ACA (your OpenRouter key): angles (default), hooks, concepts, or a brief')
-    .option('--mode <m>', 'angles, hooks, concepts or brief', 'angles')
+    .description('Have the strategist write ideas in ACA (your OpenRouter key): angles (default), hooks, concepts, a brief, formats, or episodes of a format')
+    .option('--mode <m>', 'angles, hooks, concepts, brief, voc (pull verbatim quotes), formats (spot reusable formats) or apply (a format on angles)', 'angles')
     .option('--count <n>', 'How many (angles 1-6, hooks 1-10, concepts 1-6)')
     .option('--focus <text>', 'What to work on ("angles for agency owners who burned their domains")')
     .option('--angle <code>', 'Angle (hooks, concepts, brief)')
     .option('--concept <code>', 'Concept to brief (A-003-C1)')
     .option('--hook <code>', 'Opening hook for the brief (A-003-H2)')
     .option('--platform <p>', 'Brief platform (linkedin, instagram, meta_ads, ...)')
+    .option('--format <code>', 'Format to apply (F-001), with --mode apply')
+    .option('--angles <codes>', 'Angles for --mode apply (A-001,A-003); default: up to 3 without an episode yet')
     .option('--json', 'Emit JSON')
     .action(async (o: Json) => {
       const d = await fnRequest<Json>('POST', FN, { resource: 'generate' }, {
         mode: o.mode, count: o.count ? Number(o.count) : undefined, focus: o.focus, angle: o.angle, concept: o.concept, hook: o.hook,
+        creative_format: o.format, angles: o.angles ? String(o.angles).split(',') : undefined,
         platform: o.platform, channel: o.platform ? (/_ads$/.test(o.platform) ? 'paid' : 'organic') : undefined,
       });
       if (o.json) return output(d, { json: true });
@@ -261,6 +316,13 @@ export function registerCreative(program: Command): void {
         if (d.summary) console.log(d.summary + '\n');
         output(d.angles.map((a: Json) => ({ angle: a.code, name: one(a.name, 60), hooks: a.hooks, concepts: a.concepts })));
         if (d.dropped_without_evidence) console.error(`${d.dropped_without_evidence} dropped: no evidence in your material.`);
+      } else if (d.mode === 'voc') {
+        console.log(`${d.added} new quotes from ${d.read.reviews} reviews and ${d.read.replies} replies${d.rejected_not_verbatim ? ` (${d.rejected_not_verbatim} left out: not word for word)` : ''}.`);
+      } else if (d.mode === 'formats') {
+        if (d.summary) console.log(d.summary + '\n');
+        output(d.formats.map((f: Json) => ({ format: f.code, kind: f.kind, status: f.status, name: one(f.name, 60) })));
+        if (d.dropped_without_proof) console.error(`${d.dropped_without_proof} left out: not enough proof it is a format.`);
+        console.error('\nApply one: aca creative generate --mode apply --format F-001');
       } else if (d.brief) {
         console.log(`${d.brief.code} drafted (${d.brief.channel}/${d.brief.platform}). aca creative briefs show ${d.brief.code}`);
       } else {
@@ -276,6 +338,68 @@ export function registerCreative(program: Command): void {
       const d = await fnRequest<Json>('GET', FN, { resource: 'concepts', angle: o.angle, status: o.status });
       if (o.json) return output(d, { json: true });
       output(d.concepts.map((c: Json) => ({ code: c.code, format: c.format ?? '', status: c.status, title: one(c.title, 50), premise: one(c.premise, 70) })));
+    });
+
+  // --- formats: reusable vehicles above concepts -------------------------------------
+  const fm = cr.command('formats').description('Reusable formats (F-001): a recurring cast, a series, a template, a trend mechanic');
+  fm.command('ls', { isDefault: true }).description('Formats with their scoreboard (hit rate, trend)')
+    .option('--status <s>', 'spotted, trial, proven, worn_out, retired (comma-separated)')
+    .option('--json', 'Emit JSON')
+    .action(async (o: Json) => {
+      const d = await fnRequest<Json>('GET', FN, { resource: 'formats', status: o.status });
+      if (o.json) return output(d, { json: true });
+      output(d.formats.map((f: Json) => {
+        const s = f.scoreboard ?? {};
+        return {
+          code: f.code, kind: f.kind, status: f.status, name: one(f.name, 40),
+          angles: s.angles ?? 0, episodes: s.concepts ?? 0,
+          hit_rate: s.organic ? `${s.organic.hit_rate}% of ${s.organic.briefs_with_results}` : '',
+          trend: s.organic?.trend ?? '', spend: s.paid ? `${s.paid.spend} ${s.paid.currency ?? ''}`.trim() : '',
+        };
+      }));
+    });
+  fm.command('show <code>').description('One format: mechanic, rules, cast, episodes, scoreboard')
+    .action(async (code: string) => {
+      const d = await fnRequest<Json>('GET', FN, { resource: 'formats' });
+      const f = d.formats.find((x: Json) => x.code === code.toUpperCase() || x.id === code);
+      if (!f) throw new Error(`No format ${code}`);
+      const c = await fnRequest<Json>('GET', FN, { resource: 'concepts', creative_format: f.code });
+      console.log(`${f.code} ${f.name} (${f.kind}, ${f.status})\n\nMechanic: ${f.mechanic}`);
+      if (f.rules) console.log(`Rules: ${f.rules}`);
+      if (f.example) console.log(`Example: ${f.example}`);
+      if (f.cast?.length) console.log(`Cast: ${f.cast.map((x: Json) => x.name ?? x.id).join(', ')}`);
+      if (f.blueprint) console.log(`Blueprint: ${f.blueprint.name ?? f.blueprint.id}`);
+      const s = f.scoreboard;
+      if (s?.organic) console.log(`\nOrganic: ${s.organic.hit_rate}% hit rate over ${s.organic.briefs_with_results} briefs, avg lift ${s.organic.avg_lift}x${s.organic.trend ? `, ${s.organic.trend}` : ''}`);
+      if (s?.paid) console.log(`Paid: ${s.paid.spend} ${s.paid.currency ?? ''} spent, hook rate ${s.paid.hook_rate ?? '-'}%`);
+      console.log(`\nEpisodes (${c.concepts.length}):`);
+      for (const e of c.concepts) console.log(`  ${e.code}  ${one(e.title, 70)}  [${e.status}]`);
+    });
+  fm.command('add').description('Create a format: name, mechanic and where it was seen working')
+    .requiredOption('--name <name>')
+    .requiredOption('--mechanic <text>', 'The one rule every episode follows')
+    .option('--kind <k>', 'character, series, template or trend', 'template')
+    .option('--rules <text>')
+    .option('--example <text>', 'One episode for us')
+    .option('--medium <m>', 'short_video, carousel, ugc, ...')
+    .option('--evidence <ids>', 'Trending post ids (research_content) that show it, comma-separated')
+    .option('--from-concept <code>', 'Promote our own winning concept (A-003-C2)')
+    .action(async (o: Json) => {
+      const d = await fnRequest<Json>('POST', FN, { resource: 'formats' }, { formats: [{
+        name: o.name, mechanic: o.mechanic, kind: o.kind, rules: o.rules, example: o.example, medium: o.medium,
+        evidence: o.evidence ? String(o.evidence).split(',').map((id: string) => ({ type: 'research_content', id: id.trim() })) : undefined,
+        from_concept: o.fromConcept,
+      }] });
+      const f = d.formats[0];
+      console.log(`${f.code} ${f.name} (${f.status}). Apply it: aca creative generate --mode apply --format ${f.code}`);
+    });
+  fm.command('set <code>').description('Change a format: status, rules, mechanic')
+    .option('--status <s>', 'spotted, trial, proven, worn_out, retired')
+    .option('--rules <text>')
+    .option('--mechanic <text>')
+    .action(async (code: string, o: Json) => {
+      const d = await fnRequest<Json>('POST', FN, { resource: 'formats' }, { formats: [{ code, status: o.status, rules: o.rules, mechanic: o.mechanic }] });
+      console.log(`${d.formats[0].code} is ${d.formats[0].status}.`);
     });
 
   // --- paid: Meta Ads (read-only) --------------------------------------------------
