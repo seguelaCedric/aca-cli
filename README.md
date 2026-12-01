@@ -126,6 +126,23 @@ Schedule, approve and track posts on every channel (Instagram, Facebook, TikTok,
 
 A post that would fail on a platform (Instagram with no picture, X over 280 characters) is refused with the reason, unless you save it with `--draft`.
 
+### PlusVibe
+Run PlusVibe from ACA once it's connected in Settings > Integrations. Every command takes `--connection <id>`, needed only when the organization has several PlusVibe workspaces.
+
+| Command | What it does |
+|---|---|
+| `aca plusvibe ls` | PlusVibe connections, with reply sync and the last alert. |
+| `aca plusvibe campaigns` | Campaigns with leads, sent, replied, positive and bounced. |
+| `aca plusvibe create -s <sequenceId>` | Build a campaign from an ACA email sequence (paused). `-n`, `--accounts <ids>`, `--launch`, `--preview`. |
+| `aca plusvibe launch <id>` / `pause <id>` / `archive <id>` / `rename <id> -n "…"` | Campaign status and name. |
+| `aca plusvibe sync <id>` | Re-send the steps from the ACA sequence the campaign was built from. |
+| `aca plusvibe push -c <campaignId> -l <listId>` | Add a lead list (or `--contacts <ids>`) to a campaign, max 1000. `--skip-existing`. |
+| `aca plusvibe mailboxes --days 14` | Sending accounts with warmup inbox/spam rates and sending stats. |
+| `aca plusvibe warmup on <accountIds>` | Turn warmup on or off. |
+| `aca plusvibe add-mailboxes -m <mailboxIds> --warmup` | Send ACA mailboxes' SMTP/IMAP logins to PlusVibe as sending accounts. |
+
+Replies to PlusVibe campaigns land in the ACA inbox; `aca reply` answers them through PlusVibe.
+
 ### Config & completion
 | Command | What it does |
 |---|---|

@@ -2,6 +2,11 @@
 
 All notable changes to `aca-cli` are documented here. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+- **`aca plusvibe`**: PlusVibe from the terminal. `ls`, `campaigns`, `create` (a campaign from an ACA email sequence), `launch`, `pause`, `archive`, `rename`, `sync`, `push` (contact ids or a lead list), `mailboxes`, `warmup` and `add-mailboxes`. Backed by the `plusvibe-campaigns`, `plusvibe-mailboxes` and `push-to-plusvibe` edge functions; with one PlusVibe workspace, `--connection` can be left out.
+
 ## [0.10.0] - 2026-12-01
 
 ### Added
