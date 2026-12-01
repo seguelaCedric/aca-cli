@@ -29,7 +29,7 @@ interface Post {
   error: string | null;
 }
 
-const collect = (value: string, previous: string[] = []) => [...previous, value];
+export const collect = (value: string, previous: string[] = []) => [...previous, value];
 
 /** A compact row for the table view. */
 function row(p: Post): Record<string, unknown> {
@@ -48,7 +48,7 @@ function row(p: Post): Record<string, unknown> {
 }
 
 /** Caption from --caption, --caption-file, or piped stdin. */
-async function readCaption(opts: { caption?: string; captionFile?: string }): Promise<string | undefined> {
+export async function readCaption(opts: { caption?: string; captionFile?: string }): Promise<string | undefined> {
   if (opts.caption !== undefined) return opts.caption;
   if (opts.captionFile) return readFileSync(opts.captionFile, 'utf8');
   const piped = await readStdinIfPiped();
@@ -56,7 +56,7 @@ async function readCaption(opts: { caption?: string; captionFile?: string }): Pr
 }
 
 /** --for linkedin="…" (repeatable) → { linkedin: "…" } */
-function readCaptionsFor(values: string[] | undefined): Record<string, string> | undefined {
+export function readCaptionsFor(values: string[] | undefined): Record<string, string> | undefined {
   if (!values?.length) return undefined;
   const out: Record<string, string> = {};
   for (const v of values) {
@@ -167,7 +167,7 @@ export function registerScheduler(program: Command): void {
     .description('Posts on the calendar (default: last 7 days and next 30)')
     .option('--from <datetime>', 'Window start')
     .option('--to <datetime>', 'Window end (at most 120 days after --from)')
-    .option('--status <list>', 'draft,scheduled,publishing,published,failed')
+    .option('--status <list>', 'open,draft,scheduled,publishing,published,failed,skipped')
     .option('--platform <name>', 'instagram, linkedin, facebook, tiktok, twitter…')
     .option('--limit <n>', 'Max posts (max 200)', '50')
     .option('--json', 'Emit JSON')

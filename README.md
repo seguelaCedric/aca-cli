@@ -126,6 +126,22 @@ Schedule, approve and track posts on every channel (Instagram, Facebook, TikTok,
 
 A post that would fail on a platform (Instagram with no picture, X over 280 characters) is refused with the reason, unless you save it with `--draft`.
 
+### Agent work: memory, slots and tasks
+What your own Claude reads before it works for the business, and the work waiting for it. Nothing here calls a model.
+
+| Command | What it does |
+|---|---|
+| `aca context` | What ACA knows: business, offers, positioning, goal, writing rules, channels, Brand Kit, competitors, recent log, open work. `--json`. |
+| `aca context set offers --file offers.md` | Write a section (`business_overview`, `offers`, `positioning`, `current_goal`, `writing_rules`, `channels`, or a custom slug with `--title`). |
+| `aca context competitor add clay.com --notes "…"` / `rm <domain>` | Competitors in memory. |
+| `aca log ls --kind learning` / `aca log add decision "…"` | The research, learnings and decisions log. |
+| `aca formats ls` / `show <id>` | Formats: the prompts and render settings Claude writes posts from. |
+| `aca slots ls --json` / `aca slots fill <id> --caption-file post.md --image <url>` | Posts slot autopilots ordered, and filling one into the Scheduler. |
+| `aca work` / `aca work next --claim` | The task queue: slots to fill, replies to draft. Claimed tasks are yours for 30 minutes. |
+| `aca work done <id> --file result.json` / `skip <id> --reason "…"` / `release <id>` | Finish, skip or hand back a task. |
+| `aca media upload a.png b.mp4` | Upload files and print their public URLs. |
+| `aca carousel render --file slides.json --theme noir` | Render slides you wrote into branded images. |
+
 ### PlusVibe
 Run PlusVibe from ACA once it's connected in Settings > Integrations. Every command takes `--connection <id>`, needed only when the organization has several PlusVibe workspaces.
 

@@ -2,9 +2,14 @@
 
 All notable changes to `aca-cli` are documented here. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [0.11.0] - 2026-12-01
 
 ### Added
+- **Workspace memory**: `aca context` prints what ACA knows about the business (sections, Brand Kit, competitors, recent log, open work); `aca context set|unset <section>`, `aca context competitor add|rm`, and `aca log ls|add` for research, learnings and decisions. Backed by `/v1/context`.
+- **Content slots**: `aca formats ls|show` (formats are the blueprints Claude writes from) and `aca slots ls|fill`, to write the posts slot autopilots order and put them in the Scheduler.
+- **Agent task queue**: `aca work` (`ls`, `next --claim`, `show`, `done`, `skip`, `release`) and `aca media upload` (files to public URLs), backed by `/v1/agent`.
+- **`aca carousel render`**: turns slides you wrote into branded images (template renderer, no model call) for use in slots and tasks.
+- `aca lists members --offset`, ordered stably for paging past 1,000 rows.
 - **`aca plusvibe`**: PlusVibe from the terminal. `ls`, `campaigns`, `create` (a campaign from an ACA email sequence), `launch`, `pause`, `archive`, `rename`, `sync`, `push` (contact ids or a lead list), `mailboxes`, `warmup` and `add-mailboxes`. Backed by the `plusvibe-campaigns`, `plusvibe-mailboxes` and `push-to-plusvibe` edge functions; with one PlusVibe workspace, `--connection` can be left out.
 
 ## [0.10.0] - 2026-12-01

@@ -48,11 +48,14 @@ export function registerLists(program: Command): void {
     .command('members')
     .description('List members of a lead list')
     .requiredOption('-l, --list <listId>', 'Lead list ID')
-    .option('--limit <n>', 'Max rows', '50')
+    .option('--limit <n>', 'Max rows (the API caps a page at 1000)', '50')
+    .option('--offset <n>', 'Rows to skip, for paging past 1000', '0')
     .option('--json', 'Emit JSON')
-    .action(async (opts: { list: string; limit: string; json?: boolean }) => {
+    .action(async (opts: { list: string; limit: string; offset: string; json?: boolean }) => {
+      // contact_id breaks ties: a bulk import gives a whole batch the same
+      // added_at, so ordering on it alone shuffles rows between pages.
       const rows = await restGet(
-        `lead_list_members?list_id=eq.${opts.list}&select=contact_id,added_at,crm_contacts(id,display_name,primary_email,primary_linkedin_url,company)&order=added_at.desc&limit=${opts.limit}`,
+        `lead_list_members?list_id=eq.${opts.list}&select=contact_id,added_at,crm_contacts(id,display_name,primary_email,primary_linkedin_url,company)&order=added_at.desc,contact_id.asc&limit=${opts.limit}&offset=${opts.offset}`,
       );
       output(rows, { json: opts.json });
     });
