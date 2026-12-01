@@ -18,6 +18,7 @@ import { registerSignals } from './commands/signals.js';
 import { registerAutopilot } from './commands/autopilot.js';
 import { registerMessaging } from './commands/messaging.js';
 import { registerScheduler } from './commands/scheduler.js';
+import { registerCreative } from './commands/creative.js';
 import { registerConfig } from './commands/config.js';
 import { registerCompletion } from './commands/completion.js';
 import { maybeCheckForUpdate } from './update-check.js';
@@ -49,6 +50,7 @@ registerSignals(program);
 registerAutopilot(program);
 registerMessaging(program);
 registerScheduler(program);
+registerCreative(program);
 registerConfig(program);
 registerCompletion(program);
 

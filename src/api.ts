@@ -1,5 +1,17 @@
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './constants.js';
+import { hostname } from 'node:os';
 import { getAccessToken } from './session.js';
+
+/**
+ * Who is working, sent as X-ACA-Runner so agent task claims read "Claude Code · mbp" in
+ * the app's Work section. $ACA_RUNNER overrides it (e.g. "Mac mini routine").
+ */
+export function runnerLabel(): string {
+  if (process.env.ACA_RUNNER?.trim()) return process.env.ACA_RUNNER.trim().slice(0, 120);
+  const who = process.env.CLAUDECODE ? 'Claude Code' : 'aca CLI';
+  const host = hostname().replace(/\.local$/, '');
+  return `${who}${host ? ` · ${host}` : ''}`.slice(0, 120);
+}
 
 async function authHeaders(): Promise<Record<string, string>> {
   const token = await getAccessToken();
@@ -112,7 +124,7 @@ export async function fnRequest<T = unknown>(
   const qs = query.toString();
   const res = await fetch(`${SUPABASE_URL}/functions/v1/${name}${qs ? `?${qs}` : ''}`, {
     method,
-    headers: { ...headers, 'Content-Type': 'application/json' },
+    headers: { ...headers, 'Content-Type': 'application/json', 'x-aca-client': 'aca-cli', 'x-aca-runner': encodeURIComponent(runnerLabel()) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();

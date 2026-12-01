@@ -2,6 +2,12 @@
 
 All notable changes to `aca-cli` are documented here. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.10.0] - 2026-12-01
+
+### Added
+- **`aca creative`: the creative strategist from the terminal.** `board`, `voc ls|add|sources`, `angles ls|upsert|status`, `hooks add`, `briefs ls|show|new|approve|kill|to-idea|link`, `tests ls|new|decide`, `perf --by angle|hook|format|platform|icp`, `trending`, `teardown` and `pulse`, backed by `/v1/creative` (the `api-creative` edge function, the same operations as the ACA MCP tools). Bulk input is JSON via `--file` or stdin. New angles need evidence; briefs get codes (B-0012) and paid briefs an ad name that maps results back.
+- Requests to edge functions send `X-ACA-Runner` ("Claude Code · host", or `$ACA_RUNNER`), URI-encoded, so the app shows who did the work.
+
 ## [0.9.0] - 2026-11-23
 
 ### Added
