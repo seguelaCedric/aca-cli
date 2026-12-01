@@ -2,6 +2,14 @@
 
 All notable changes to `aca-cli` are documented here. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.12.0] - 2026-12-01
+
+### Added
+- **`aca creative ads`: Meta Ads, read-only.** `status`, `connect` (a System User token on stdin, kept out of shell history), `oauth --app-id` (prints the Facebook login URL for your own Meta app), `accounts --enable/--disable/--refresh`, `ls [--unlinked]`, `link <adId> --brief B-0012`, `sync` and `disconnect`. Ads link to briefs by the brief code in their name; results sync every 6 hours.
+- **`aca creative perf --channel paid`**: hook rate, hold rate, CTR, conversions, CPA and ROAS by angle, hook, format or brief (`--event` picks the conversion).
+- **`aca creative generate`**: the strategist writes ideas in ACA on your OpenRouter key: angles (default, each citing your real customer quotes, trending posts or learnings, with hooks and concepts), or `--mode hooks|concepts --angle A-003`, or `--mode brief --angle --concept --hook --platform` for a full draft brief.
+- **`aca creative concepts`**: concepts (the producible idea under an angle, A-003-C1), by angle or status.
+
 ## [0.11.0] - 2026-12-01
 
 ### Added

@@ -220,15 +220,134 @@ export function registerCreative(program: Command): void {
     });
 
   cr.command('perf')
-    .description('Organic results rolled up (lift = engagement rate / the account\'s usual)')
+    .description('Results rolled up. Organic: lift = engagement rate / the account\'s usual. Paid (Meta): hook/hold rate, CTR, CPA, ROAS')
     .option('--by <group>', 'angle, hook, hook_type, angle_kind, awareness, format, platform, icp, brief', 'angle')
-    .option('--days <n>', 'Window', '90')
+    .option('--channel <c>', 'organic or paid', 'organic')
+    .option('--days <n>', 'Window (default 90 organic, 30 paid)')
+    .option('--event <e>', 'Paid conversion: auto, purchase, lead, complete_registration')
     .option('--json', 'Emit JSON')
     .action(async (o: Json) => {
-      const d = await fnRequest<Json>('GET', FN, { resource: 'performance', group_by: o.by, days: o.days });
+      const d = await fnRequest<Json>('GET', FN, { resource: 'performance', group_by: o.by, days: o.days, channel: o.channel, event: o.event });
       if (o.json) return output(d, { json: true });
+      if (d.note) console.error(d.note);
+      if (o.channel === 'paid') {
+        return output(d.rows.map((r: Json) => ({
+          [o.by]: r.group_key, label: one(r.label, 30), ads: r.ads, impressions: r.impressions, spend: `${r.spend} ${r.currency ?? ''}`.trim(),
+          hook: r.hook_rate === null ? '' : `${r.hook_rate}%`, hold: r.hold_rate === null ? '' : `${r.hold_rate}%`, ctr: r.ctr === null ? '' : `${r.ctr}%`,
+          [r.event ?? 'conv']: r.conversions, cpa: r.cpa ?? '', roas: r.roas ?? '', confident: r.confident ? 'yes' : 'no',
+        })));
+      }
       output(d.rows.map((r: Json) => ({ [o.by]: r.group_key, label: one(r.label, 40), posts: r.posts, impressions: r.impressions, lift: r.avg_lift, best: r.best_lift, confident: r.confident ? 'yes' : 'no' })));
     });
+
+  // --- generation in ACA + concepts -------------------------------------------------
+  cr.command('generate')
+    .description('Have the strategist write ideas in ACA (your OpenRouter key): angles (default), hooks, concepts, or a brief')
+    .option('--mode <m>', 'angles, hooks, concepts or brief', 'angles')
+    .option('--count <n>', 'How many (angles 1-6, hooks 1-10, concepts 1-6)')
+    .option('--focus <text>', 'What to work on ("angles for agency owners who burned their domains")')
+    .option('--angle <code>', 'Angle (hooks, concepts, brief)')
+    .option('--concept <code>', 'Concept to brief (A-003-C1)')
+    .option('--hook <code>', 'Opening hook for the brief (A-003-H2)')
+    .option('--platform <p>', 'Brief platform (linkedin, instagram, meta_ads, ...)')
+    .option('--json', 'Emit JSON')
+    .action(async (o: Json) => {
+      const d = await fnRequest<Json>('POST', FN, { resource: 'generate' }, {
+        mode: o.mode, count: o.count ? Number(o.count) : undefined, focus: o.focus, angle: o.angle, concept: o.concept, hook: o.hook,
+        platform: o.platform, channel: o.platform ? (/_ads$/.test(o.platform) ? 'paid' : 'organic') : undefined,
+      });
+      if (o.json) return output(d, { json: true });
+      if (d.angles) {
+        if (d.summary) console.log(d.summary + '\n');
+        output(d.angles.map((a: Json) => ({ angle: a.code, name: one(a.name, 60), hooks: a.hooks, concepts: a.concepts })));
+        if (d.dropped_without_evidence) console.error(`${d.dropped_without_evidence} dropped: no evidence in your material.`);
+      } else if (d.brief) {
+        console.log(`${d.brief.code} drafted (${d.brief.channel}/${d.brief.platform}). aca creative briefs show ${d.brief.code}`);
+      } else {
+        output((d.hooks ?? d.concepts ?? []).map((x: Json) => ({ code: x.code, text: one(x.text ?? x.title, 90) })));
+      }
+    });
+  cr.command('concepts')
+    .description('Concepts (the producible idea under an angle)')
+    .option('--angle <code>')
+    .option('--status <s>', 'idea, approved, briefed, retired (comma-separated)')
+    .option('--json', 'Emit JSON')
+    .action(async (o: Json) => {
+      const d = await fnRequest<Json>('GET', FN, { resource: 'concepts', angle: o.angle, status: o.status });
+      if (o.json) return output(d, { json: true });
+      output(d.concepts.map((c: Json) => ({ code: c.code, format: c.format ?? '', status: c.status, title: one(c.title, 50), premise: one(c.premise, 70) })));
+    });
+
+  // --- paid: Meta Ads (read-only) --------------------------------------------------
+  const ads = cr.command('ads').description('Meta Ads, read-only: connect, choose ad accounts, see ads and link them to briefs');
+  ads.command('status').description('Connection, ad accounts and setup steps').option('--json', 'Emit JSON')
+    .action(async (o: Json) => {
+      const d = await fnRequest<Json>('GET', FN, { resource: 'ad-connection' });
+      if (o.json) return output(d, { json: true });
+      if (!d.connected) {
+        console.log('Meta Ads is not connected.\n');
+        console.log(`Token (recommended): ${d.setup.token}\n  then: aca creative ads connect < token.txt\n`);
+        console.log(`OAuth: ${d.setup.oauth}\n  then: aca creative ads oauth --app-id <id> --app-secret <secret>`);
+        return;
+      }
+      const c = d.connection;
+      console.log(`Meta Ads: ${c.status} via ${c.auth_method}${c.user ? ` as ${c.user}` : ''}; last sync ${c.last_synced_at ?? 'never'}${c.token_expires_at ? `; token expires ${c.token_expires_at}` : ''}${c.last_error ? `\nLast error: ${c.last_error}` : ''}`);
+      output(d.accounts.map((a: Json) => ({ account: a.external_id, name: one(a.name, 40), currency: a.currency, enabled: a.enabled ? 'yes' : 'no', last_sync: a.last_synced_at ?? '', error: one(a.sync_error, 60) })));
+    });
+  ads.command('connect')
+    .description('Connect with a System User token (ads_read). Pass it on stdin so it stays out of your shell history')
+    .option('--accounts <ids>', 'Ad accounts to enable (act_… comma-separated); default: the only one, or none')
+    .option('--json', 'Emit JSON')
+    .action(async (o: Json) => {
+      const token = ((await readStdinIfPiped()) ?? '').trim();
+      if (!token) fail('Pipe the token on stdin: aca creative ads connect < token.txt');
+      const d = await fnRequest<Json>('POST', FN, { resource: 'ad-connection' }, { method: 'token', token, ad_account_ids: o.accounts ? String(o.accounts).split(',') : undefined });
+      if (o.json) return output(d, { json: true });
+      console.log(`Connected as ${d.connection.user}. Ad accounts:`);
+      output(d.accounts.map((a: Json) => ({ account: a.external_id, name: one(a.name, 40), enabled: a.enabled ? 'yes' : 'no' })));
+      if (!d.accounts.some((a: Json) => a.enabled)) console.log('\nEnable the ones to sync: aca creative ads accounts --enable act_…');
+    });
+  ads.command('oauth')
+    .description('Connect through your own Meta app: prints the Facebook login URL to open')
+    .requiredOption('--app-id <id>', 'Meta App ID')
+    .option('--app-secret <secret>', 'Meta App secret (only needed the first time)')
+    .action(async (o: Json) => {
+      const d = await fnRequest<Json>('POST', FN, { resource: 'ad-connection' }, { method: 'oauth', app_id: o.appId, app_secret: o.appSecret });
+      console.log(`Valid OAuth Redirect URI for your Meta app: ${d.redirect_uri}\n\nOpen to connect:\n${d.url}`);
+    });
+  ads.command('accounts')
+    .description('Choose which ad accounts sync')
+    .option('--enable <ids>', 'act_… comma-separated')
+    .option('--disable <ids>', 'act_… comma-separated')
+    .option('--refresh', 'Re-read the accounts the token can see')
+    .action(async (o: Json) => {
+      const d = await fnRequest<Json>('POST', FN, { resource: 'ad-accounts' }, { enabled: o.enable ? String(o.enable).split(',') : undefined, disabled: o.disable ? String(o.disable).split(',') : undefined, refresh: !!o.refresh });
+      output(d.accounts.map((a: Json) => ({ account: a.external_id, name: one(a.name, 40), enabled: a.enabled ? 'yes' : 'no' })));
+    });
+  ads.command('ls')
+    .description('Ads with spend in the window, their brief (if linked), hook rate and CTR')
+    .option('--unlinked', 'Only ads not linked to a brief')
+    .option('--days <n>', 'Window', '30')
+    .option('--limit <n>', 'Max rows', '100')
+    .option('--json', 'Emit JSON')
+    .action(async (o: Json) => {
+      const d = await fnRequest<Json>('GET', FN, { resource: 'ads', unlinked: o.unlinked ? 'true' : undefined, days: o.days, limit: o.limit });
+      if (o.json) return output(d, { json: true });
+      output(d.ads.map((a: Json) => ({ ad_id: a.ad_id, name: one(a.name, 40), status: a.status ?? '', brief: a.brief ?? '-', impressions: a.impressions, spend: a.spend, hook: a.hook_rate === null ? '' : `${a.hook_rate}%`, ctr: a.ctr === null ? '' : `${a.ctr}%` })));
+      if (d.unlinked) console.error(`\n${d.unlinked} unlinked. ${d.how_to_link}`);
+    });
+  ads.command('link').argument('<adId>', 'Meta ad id').requiredOption('--brief <code>', 'Paid brief (B-0012)')
+    .description('Link an ad to a paid brief by hand')
+    .action(async (adId: string, o: Json) => output(await fnRequest('POST', FN, { resource: 'ads', id: adId, action: 'link' }, { brief: o.brief }), { json: true }));
+  ads.command('sync').description('Sync now (it also runs every 6 hours)').option('--json', 'Emit JSON')
+    .action(async (o: Json) => {
+      const d = await fnRequest<Json>('POST', FN, { resource: 'ads-sync' }, {});
+      if (o.json) return output(d, { json: true });
+      if (d.note) console.log(d.note);
+      output((d.synced ?? []).map((s: Json) => ({ account: s.account, ads: s.ads ?? '', days: s.days ?? '', linked: s.newly_linked ?? '', error: one(s.error, 80) })));
+    });
+  ads.command('disconnect').description('Forget the Meta connection, its ad accounts, ads and metrics')
+    .action(async () => output(await fnRequest('DELETE', FN, { resource: 'ad-connection' }), { json: true }));
 
   // --- research ----------------------------------------------------------------
   cr.command('trending')
