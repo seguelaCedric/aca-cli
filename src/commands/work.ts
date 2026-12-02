@@ -116,12 +116,14 @@ export function registerWork(program: Command): void {
     .option('--json', 'Emit JSON')
     .action(async (id: string, opts: { file?: string; json?: boolean }) => {
       const result = await readJson(opts.file);
-      const data = await fnRequest<{ task: Task; post_id?: string; post_status?: string; issues?: Array<{ message: string }> }>(
+      const data = await fnRequest<{ task: Task; post_id?: string; post_status?: string; issues?: Array<{ message: string }>; keyword_campaigns?: { created: string[]; warnings: string[] } }>(
         'POST', FN, { resource: 'tasks', id, action: 'complete' }, { result },
       );
       if (opts.json) return output(data, { json: true });
       console.log(`${data.task.id}  done${data.post_id ? `  post ${data.post_id} (${data.post_status})` : ''}`);
       for (const i of data.issues ?? []) console.log(`fix before approving: ${i.message}`);
+      for (const c of data.keyword_campaigns?.created ?? []) console.log(`keyword DM campaign set up: ${c}`);
+      for (const w of data.keyword_campaigns?.warnings ?? []) console.log(`keyword warning: ${w}`);
     });
 
   work
