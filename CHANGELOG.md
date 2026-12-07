@@ -2,6 +2,15 @@
 
 All notable changes to `aca-cli` are documented here. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.15.0] - 2026-12-07
+
+### Added
+- List workspace tables and list, inspect, create, and update their columns with `aca tables`. Column updates accept JSON from a file or stdin. Configuration patches preserve omitted settings.
+
+### Changed
+- The work watcher checks native Claude Code or Codex subscription login before it claims work. Provider API credentials and routing overrides stay out of agent subprocesses. Claude Code uses Sonnet by default, with web search and fetch available for research.
+- The watcher shows the native subscription reset message and releases unfinished tasks when the agent reports a usage limit.
+
 ## [0.12.0] - 2026-12-01
 
 ### Added

@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +8,8 @@ import { fail } from '../output.js';
 
 // `aca work watch --agent claude|codex|grok`: runs the org's AI work (AI agent columns, agent tests,
 // workflow AI steps, "describe it" agent drafts) on the agent CLI this machine is logged into, so it
-// bills that subscription, not an API key. It claims research_rows and draft_agent tasks from the queue,
+// uses the native login. Claude Code and Codex require a verified subscription login. It claims
+// research_rows and draft_agent tasks from the queue,
 // runs one headless agent per row (web search on, read-only), checks the JSON against the task's schema
 // and completes the task. ACA writes the cells or resumes the workflow.
 const FN = 'api-agent-tasks';
@@ -115,12 +116,13 @@ export function extractJson(text: string): unknown {
 /** The command line for one headless run. Read-only, web search on, the user's own login. */
 export function agentArgs(agent: AgentName, prompt: string, schema: Record<string, unknown>, files: { schema: string; last: string }, model?: string): string[] {
   if (agent === 'claude') {
-    return ['-p', prompt, '--output-format', 'json', '--json-schema', JSON.stringify(schema), '--allowedTools', 'WebSearch', 'WebFetch',
-      '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', ...(model ? ['--model', model] : [])];
+    return ['-p', prompt, '--output-format', 'json', '--json-schema', JSON.stringify(schema),
+      '--tools', 'WebSearch,WebFetch', '--allowedTools', 'WebSearch,WebFetch', '--setting-sources', '',
+      '--strict-mcp-config', '--disable-slash-commands', '--no-chrome', '--no-session-persistence', '--model', model ?? 'sonnet'];
   }
   if (agent === 'codex') {
     // --ignore-user-config: the ChatGPT login still applies, without config models or MCP servers a run can't use.
-    return ['--search', 'exec', '--ignore-user-config', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only',
+    return ['--search', '--ask-for-approval', 'never', 'exec', '--ignore-user-config', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only',
       '--output-schema', files.schema, '-o', files.last, ...(model ? ['-m', model] : []), prompt];
   }
   // No --json-schema for Grok: it forces every in-between message into the schema and then rejects the run.
@@ -144,15 +146,87 @@ export function parseAgentOutput(agent: AgentName, stdout: string, lastMessage: 
 // ---------------------------------------------------------------------------
 // Running
 
+// Keep local process and credential-store discovery. Provider credentials and routing overrides
+// stay in the parent environment, where ACA still needs its own API token to access the queue.
+const NATIVE_AGENT_ENV = new Set([
+  'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'USER', 'USERNAME', 'LOGNAME',
+  'SYSTEMROOT', 'WINDIR', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'HOMEDRIVE', 'HOMEPATH',
+  'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LANGUAGE', 'LC_ALL', 'LC_CTYPE',
+  'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
+]);
+const CLAUDE_SUBSCRIPTIONS = new Set(['pro', 'max', 'ultra', 'team', 'enterprise']);
+
+export function agentEnv(agent: AgentName, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  if (agent === 'grok') return env;
+  const configDirectory = agent === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR';
+  return Object.fromEntries(Object.entries(env).filter(([key]) =>
+    NATIVE_AGENT_ENV.has(key.toUpperCase()) || key.toUpperCase() === configDirectory
+  ));
+}
+
+class AgentLoginError extends Error {}
+class AgentLimitError extends Error {}
+
+/** Native subscription caps can be printed as a failed JSON result or a stderr error. */
+export function subscriptionLimit(agent: AgentName, stdout: string, stderr: string, code: number | null): string | null {
+  if (agent === 'grok') return null;
+  type ClaudeResult = { type?: string; is_error?: boolean; result?: string };
+  let result: ClaudeResult | null = null;
+  if (agent === 'claude') {
+    try { result = extractJson(stdout) as ClaudeResult; } catch { /* the CLI may only report stderr */ }
+  }
+  if (code === 0 && !result?.is_error) return null;
+  const nativeMessage = result?.type === 'result' && typeof result.result === 'string' ? result.result : '';
+  const lines = [nativeMessage, stderr].join('\n').split(/\r?\n/);
+  const limit = lines.find((line) => /\b(?:hit|reached) your (?:weekly |daily |session |usage |subscription )?limit\b/i.test(line));
+  return limit?.trim().slice(0, 300) ?? null;
+}
+
+export async function assertSubscriptionLogin(agent: 'claude' | 'codex', env = agentEnv(agent)): Promise<void> {
+  const args = agent === 'codex' ? ['login', 'status'] : ['--setting-sources', '', 'auth', 'status', '--json'];
+  const login = agent === 'codex' ? 'codex login' : 'claude auth login';
+  const account = agent === 'codex' ? 'ChatGPT' : 'Claude';
+  const missingSubscription = () => new AgentLoginError(
+    AGENTS[agent] + ' needs a signed-in ' + account + ' subscription. Run ' + login + ' and select your subscription account.',
+  );
+  const { stdout, stderr } = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+    execFile(agent, args, { env, cwd: tmpdir(), timeout: 10_000, maxBuffer: 32_768 }, (error, stdout, stderr) => {
+      if (!error) resolve({ stdout, stderr });
+      else if (error.code === 'ENOENT') reject(new AgentLoginError(AGENTS[agent] + ' is not installed or is missing from PATH.'));
+      else reject(missingSubscription());
+    });
+  });
+  if (agent === 'codex') {
+    // The native CLI reports status on stderr. Other successful modes include a stored API key.
+    const lines = [stdout, stderr].join('\n').split(/\r?\n/);
+    if (!lines.some((line) => line.trim() === 'Logged in using ChatGPT')) {
+      throw missingSubscription();
+    }
+    return;
+  }
+  let status: { loggedIn?: boolean; authMethod?: string; apiProvider?: string; subscriptionType?: string; apiKeySource?: string } | null;
+  try {
+    status = JSON.parse(stdout);
+  } catch {
+    throw missingSubscription();
+  }
+  if (status?.loggedIn !== true || status.authMethod !== 'claude.ai' || status.apiProvider !== 'firstParty'
+    || !CLAUDE_SUBSCRIPTIONS.has(status.subscriptionType ?? '') || (status.apiKeySource && status.apiKeySource !== 'none')) {
+    throw missingSubscription();
+  }
+}
+
 const children = new Set<ChildProcess>();
 
 export async function runAgent(agent: AgentName, prompt: string, schema: Record<string, unknown>, opts: { model?: string; timeoutMs: number }): Promise<unknown> {
+  const env = agentEnv(agent);
+  if (agent !== 'grok') await assertSubscriptionLogin(agent, env);
   const dir = mkdtempSync(join(tmpdir(), 'aca-agent-'));
   const files = { schema: join(dir, 'schema.json'), last: join(dir, 'last.txt') };
   writeFileSync(files.schema, JSON.stringify(schema));
   try {
     const { stdout, stderr, code } = await new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve, reject) => {
-      const child = spawn(agent, agentArgs(agent, prompt, schema, files, opts.model), { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
+      const child = spawn(agent, agentArgs(agent, prompt, schema, files, opts.model), { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], env });
       children.add(child);
       let stdout = '';
       let stderr = '';
@@ -162,6 +236,8 @@ export async function runAgent(agent: AgentName, prompt: string, schema: Record<
       child.on('error', (e) => { clearTimeout(timer); children.delete(child); reject(e); });
       child.on('close', (code) => { clearTimeout(timer); children.delete(child); resolve({ stdout, stderr, code }); });
     });
+    const limit = subscriptionLimit(agent, stdout, stderr, code);
+    if (limit) throw new AgentLimitError(limit);
     let last: string | null = null;
     try { last = readFileSync(files.last, 'utf8'); } catch { /* only Codex writes it */ }
     if (code !== 0 && !last && !stdout.trim()) {
@@ -184,7 +260,7 @@ export async function runWithRetry(agent: AgentName, prompt: string, schema: Rec
     try {
       return await runAgent(agent, i === 1 ? prompt : `${prompt}\n\nDo the research now, then finish with the JSON object. Do not stop before it.`, schema, opts);
     } catch (e) {
-      if (i >= tries || /timed out|ENOENT|not installed|exited with/.test((e as Error).message)) throw e;
+      if (i >= tries || e instanceof AgentLoginError || e instanceof AgentLimitError || /timed out|ENOENT|not installed|exited with/.test((e as Error).message)) throw e;
     }
   }
 }
@@ -212,26 +288,29 @@ export function registerWorkWatch(program: Command): void {
 
   work
     .command('watch')
-    .description('Run AI agent columns, agent tests and workflow AI steps on your own agent CLI (its subscription, not an API key)')
+    .description('Run AI columns, tests and workflow steps with your local agent CLI')
     .requiredOption('--agent <agent>', 'claude, codex or grok (that CLI must be installed and logged in)')
     .option('--concurrency <n>', 'Rows researched at once', '3')
-    .option('--model <model>', 'Model for the agent CLI (default: its own default)')
+    .option('--model <model>', 'Model for the agent CLI (Claude defaults to sonnet)')
     .option('--timeout <seconds>', 'Give up on one row after this long', '300')
     .option('--once', 'Do what is waiting now, then exit (for a scheduled routine)')
     .action(async (opts: { agent: string; concurrency: string; model?: string; timeout: string; once?: boolean }) => {
       const agent = opts.agent.toLowerCase() as AgentName;
-      if (!(agent in AGENTS)) fail('--agent is claude, codex or grok');
+      if (!Object.hasOwn(AGENTS, agent)) fail('--agent is claude, codex or grok');
       const concurrency = Math.min(10, Math.max(1, Number(opts.concurrency) || 3));
       const timeoutMs = Math.max(30, Number(opts.timeout) || 300) * 1000;
+      if (agent === 'grok') {
+        await new Promise<void>((resolve) => {
+          const v = spawn(agent, ['--version'], { stdio: 'ignore' });
+          v.on('error', () => fail('grok is not installed (or not on your PATH). Install it and log in, then run this again.'));
+          v.on('close', () => resolve());
+        });
+      } else {
+        await assertSubscriptionLogin(agent);
+      }
+
       if (!process.env.ACA_RUNNER?.trim()) process.env.ACA_RUNNER = `${AGENTS[agent]} · ${hostname().replace(/\.local$/, '')}`;
       const label = process.env.ACA_RUNNER;
-
-      // The CLI has to be there; whether it is logged in shows on the first task.
-      await new Promise<void>((resolve) => {
-        const v = spawn(agent, ['--version'], { stdio: 'ignore' });
-        v.on('error', () => fail(`${agent} is not installed (or not on your PATH). Install it and log in, then run this again.`));
-        v.on('close', () => resolve());
-      });
 
       const pool = new Pool(concurrency);
       const inflight = new Map<string, Promise<void>>();
@@ -239,7 +318,20 @@ export function registerWorkWatch(program: Command): void {
       let stopping = false;
       let fullFailures = 0;
       let idleMs = 3000;
-      const run = (prompt: string, schema: Record<string, unknown>) => runWithRetry(agent, prompt, schema, { model: opts.model, timeoutMs });
+      let limitReached: AgentLimitError | null = null;
+      const run = async (prompt: string, schema: Record<string, unknown>) => {
+        if (limitReached) throw limitReached;
+        try {
+          return await runWithRetry(agent, prompt, schema, { model: opts.model, timeoutMs });
+        } catch (error) {
+          if (error instanceof AgentLimitError && !limitReached) {
+            limitReached = error;
+            stopping = true;
+            console.error(AGENTS[agent] + ': ' + error.message + ' Unfinished work will stay in the ACA queue.');
+          }
+          throw error;
+        }
+      };
 
       const release = async (id: string) => {
         await fnRequest('POST', FN, { resource: 'tasks', id, action: 'release' }, {}).catch(() => undefined);
@@ -258,6 +350,7 @@ export function registerWorkWatch(program: Command): void {
           }
           if (task.kind !== 'research_rows') { await release(task.id); return; }
           const ctx = task.context as ResearchContext;
+          let rowHitLimit = false;
           const rows = await Promise.all(ctx.rows.map((row) => pool.run(async () => {
             const r0 = Date.now();
             try {
@@ -265,10 +358,15 @@ export function registerWorkWatch(program: Command): void {
               console.log(`  ${out?.status === 'found' ? '✓' : '·'} ${row.label}: ${out?.status ?? 'answered'} (${secs(r0)})`);
               return { ...out, row_id: row.row_id };
             } catch (e) {
-              console.log(`  ✗ ${row.label}: ${(e as Error).message} (${secs(r0)})`);
+              if (e instanceof AgentLimitError) rowHitLimit = true;
+              else console.log('  ✗ ' + row.label + ': ' + (e as Error).message + ' (' + secs(r0) + ')');
               return null;
             }
           })));
+          if (rowHitLimit) {
+            await release(task.id);
+            return;
+          }
           const done = rows.filter(Boolean);
           if (!done.length) {
             fullFailures++;
@@ -286,7 +384,7 @@ export function registerWorkWatch(program: Command): void {
           );
           console.log(`✓ ${task.title}: ${res.found ?? 0} found, ${res.not_found ?? 0} not found${res.errors ? `, ${res.errors} errors` : ''} (${secs(t0)})${res.note ? `  ${res.note}` : ''}`);
         } catch (e) {
-          console.log(`✗ ${task.title}: ${(e as Error).message}`);
+          if (!(e instanceof AgentLimitError)) console.log('✗ ' + task.title + ': ' + (e as Error).message);
           await release(task.id);
         }
       };
@@ -305,6 +403,15 @@ export function registerWorkWatch(program: Command): void {
       console.log(`${label}: watching for AI work (agent columns, agent tests, workflow AI steps). ${concurrency} at a time. Ctrl-C to stop.`);
       while (!stopping) {
         if (inflight.size >= maxTasks) { await Promise.race(inflight.values()); continue; }
+        if (agent !== 'grok') {
+          try {
+            await assertSubscriptionLogin(agent);
+          } catch (error) {
+            stopping = true;
+            await Promise.all(inflight.values());
+            throw error;
+          }
+        }
         let tasks: Task[] = [];
         try {
           const data = await fnRequest<{ tasks: Task[] }>('POST', FN, { resource: 'tasks', action: 'next' }, {
@@ -315,6 +422,10 @@ export function registerWorkWatch(program: Command): void {
           console.error(`Could not reach ACA: ${(e as Error).message}`);
           await sleep(15_000);
           continue;
+        }
+        if (stopping) {
+          await Promise.all(tasks.map((task) => release(task.id)));
+          break;
         }
         for (const t of tasks) {
           console.log(`→ ${t.title}`);
@@ -328,6 +439,6 @@ export function registerWorkWatch(program: Command): void {
         idleMs = Math.min(15_000, idleMs + 2000);
       }
       await Promise.all(inflight.values());
-      if (opts.once) console.log('Nothing else waiting.');
+      if (opts.once && !limitReached) console.log('Nothing else waiting.');
     });
 }

@@ -68,6 +68,28 @@ aca campaign leads <campaignId> --stuck --json | jq '.[] | .contact_id'
 | `aca enroll -c <campaignId> -l <listId>` | Enroll an entire list (or several, comma-separated) as a background job and follow its progress. `--no-wait` returns the job id. |
 | `aca enroll -c <campaignId> --contacts <ids>` | Enroll specific contacts (or pipe ids on stdin). Over 2,500 ids runs as a background job. |
 
+### Tables
+
+| Command | What it does |
+|---|---|
+| `aca tables ls [--limit <n>] [--cursor <cursor>]` | List workspace tables one page at a time. JSON includes `next_cursor`. |
+| `aca tables columns ls <tableId>` | List the columns in display order, including hidden columns. |
+| `aca tables columns show <tableId> <columnId>` | Read a column's full configuration. |
+| `aca tables columns create <tableId> --file <json>` | Create a column with a name, type, and optional configuration. |
+| `aca tables columns update <tableId> <columnId> --file <json>` | Patch a column's name, configuration, visibility, width, or position. |
+
+Pass a file path or pipe JSON with `--file -`. For example, create an AI column and update its prompt using the column ID returned by create:
+
+```bash
+printf '%s\n' '{"name":"Company summary","type":"ai","config":{"use_case":"content","prompt":"Describe {{Company}} in one sentence."}}' |
+  aca tables columns create "$ACA_TABLE_ID" --file - --json
+
+printf '%s\n' '{"config":{"prompt":"Summarize {{Company}} in 20 words."}}' |
+  aca tables columns update "$ACA_TABLE_ID" "$ACA_COLUMN_ID" --file - --json
+```
+
+A configuration patch preserves omitted fields, including the column's AI mode and model. Set a configuration field to `null` to remove it. The column key and type are set at creation.
+
 ### Inbox & replies
 | Command | What it does |
 |---|---|
@@ -141,6 +163,23 @@ What your own Claude reads before it works for the business, and the work waitin
 | `aca work done <id> --file result.json` / `skip <id> --reason "…"` / `release <id>` | Finish, skip or hand back a task. |
 | `aca media upload a.png b.mp4` | Upload files and print their public URLs. |
 | `aca carousel render --file slides.json --theme noir` | Render slides you wrote into branded images. |
+
+
+#### Run AI table work with a subscription
+
+Sign in with the native agent CLI before you start the watcher:
+
+```bash
+claude auth login
+aca work watch --agent claude
+
+codex login
+aca work watch --agent codex
+```
+
+For Claude Code, use a Claude subscription account and let the native CLI store the login. For Codex, choose to sign in with ChatGPT. ACA checks the native login before it claims work. Provider API keys, gateway settings from the shell, and cloud-provider credentials stay out of these agent processes. ACA still uses its own CLI token for the task queue.
+
+The workspace AI engine must be set to **Your agent** for AI columns, previews, and drafts to reach the watcher. Claude Code uses Sonnet by default. Pass `--model` to select another model your subscription supports. If the native CLI reports a subscription limit, the watcher returns unfinished work to the queue and stops.
 
 ### PlusVibe
 Run PlusVibe from ACA once it's connected in Settings > Integrations. Every command takes `--connection <id>`, needed only when the organization has several PlusVibe workspaces.

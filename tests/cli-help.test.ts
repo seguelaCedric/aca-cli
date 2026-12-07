@@ -27,6 +27,7 @@ describe('CLI help', () => {
       'org',
       'enroll',
       'lists',
+      'tables',
       'leads',
       'inbox',
       'reply',
@@ -38,6 +39,14 @@ describe('CLI help', () => {
       'completion',
     ]) {
       expect(stdout).toContain(cmd);
+    }
+  });
+
+  it('lists the table column commands', () => {
+    const { stdout, status } = run(['tables', 'columns', '--help']);
+    expect(status).toBe(0);
+    for (const command of ['ls', 'show', 'create', 'update']) {
+      expect(stdout).toContain(command);
     }
   });
 

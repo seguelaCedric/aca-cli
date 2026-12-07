@@ -41,12 +41,21 @@ describe('agentArgs', () => {
     const a = agentArgs('claude', 'P', schema, files, 'sonnet');
     expect(a.slice(0, 2)).toEqual(['-p', 'P']);
     expect(a).toContain('--strict-mcp-config');
-    expect(a.join(' ')).toContain('--allowedTools WebSearch WebFetch');
+    expect(a).toEqual(expect.arrayContaining(['--tools', 'WebSearch,WebFetch', '--allowedTools', '--no-chrome']));
+    expect(a.join(' ')).toContain('--allowedTools WebSearch,WebFetch');
+    expect(a.join(' ')).toContain('--setting-sources  --strict-mcp-config');
     expect(a.slice(-2)).toEqual(['--model', 'sonnet']);
   });
+  it('Claude defaults to Sonnet and preserves an explicit model', () => {
+    const defaults = agentArgs('claude', 'P', schema, files);
+    expect(defaults.slice(-2)).toEqual(['--model', 'sonnet']);
+    const override = agentArgs('claude', 'P', schema, files, 'opus');
+    expect(override.slice(-2)).toEqual(['--model', 'opus']);
+  });
+
   it('Codex: web search, read-only, schema file, prompt last', () => {
     const a = agentArgs('codex', 'P', schema, files);
-    expect(a.slice(0, 2)).toEqual(['--search', 'exec']);
+    expect(a.slice(0, 4)).toEqual(['--search', '--ask-for-approval', 'never', 'exec']);
     expect(a).toEqual(expect.arrayContaining(['-s', 'read-only', '--output-schema', '/tmp/s.json', '-o', '/tmp/last.txt', '--ignore-user-config']));
     expect(a[a.length - 1]).toBe('P');
   });
