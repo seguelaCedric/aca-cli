@@ -77,7 +77,7 @@ describe('Antigravity subscription watcher', () => {
     const env = agentEnv('gemini', {HOME:'/real', PATH:'/bin', GEMINI_API_KEY:'no', GOOGLE_API_KEY:'no', ACA_TOKEN:'no', AGY_ADC_AUTH:'yes'});
     expect(geminiProcessEnv('/isolated',env)).toEqual({PATH:'/bin', HOME:'/isolated', USERPROFILE:'/isolated'});
     expect(agentArgs('gemini','private',{}, { schema:'', last:'' },'gemini-example')).toEqual([
-      '--input-format','stream-json','--output-format','stream-json','--mode=plan','--sandbox','--disable-slash-commands','--model','gemini-example',
+      '--input-format','stream-json','--output-format','stream-json','--mode=plan','--sandbox','--disable-slash-commands','--settings',JSON.stringify(GEMINI_SETTINGS),'--model','gemini-example',
     ]);
   });
   it('rejects metered configuration or weakened permissions', () => {

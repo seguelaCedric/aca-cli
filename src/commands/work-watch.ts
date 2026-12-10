@@ -128,7 +128,7 @@ export function agentArgs(agent: AgentName, prompt: string, schema: Record<strin
   if (agent === 'gemini') {
     // A single streaming turn holds the ACA prompt in stdin, not process arguments.
     return ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode=plan', '--sandbox',
-      '--disable-slash-commands', '--model', model ?? GEMINI_DEFAULT_MODEL];
+      '--disable-slash-commands', '--settings', JSON.stringify(GEMINI_SETTINGS), '--model', model ?? GEMINI_DEFAULT_MODEL];
   }
   // No --json-schema for Grok: it forces every in-between message into the schema and then rejects the run.
   // The prompt asks for the JSON and parseAgentOutput takes the last object in the reply.
@@ -268,7 +268,7 @@ async function startGeminiLogin() {
   try {
     console.log('Sign in with the Google account that has AI Pro or Ultra. Exit Antigravity after sign-in; do not enter ACA data here.');
     await new Promise<void>((resolve, reject) => {
-      const child = spawn('agy', ['--mode=plan', '--sandbox'], { cwd: dir, env: geminiProcessEnv(home), stdio: 'inherit' });
+      const child = spawn('agy', ['login'], { cwd: dir, env: geminiProcessEnv(home), stdio: 'inherit' });
       child.on('error', () => reject(new AgentLoginError('Install Antigravity CLI (agy) and add it to PATH first.')));
       child.on('close', (code) => code === 0 ? resolve() : reject(new AgentLoginError('Antigravity sign-in setup exited without confirmation.')));
     });
