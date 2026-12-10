@@ -1,15 +1,25 @@
 import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fnRequest } from '../src/api.js';
-import { agentArgs, agentEnv, geminiFailure, geminiProcessEnv, parseAgentOutput, registerWorkWatch } from '../src/commands/work-watch.js';
+import { agentArgs, agentEnv, assertGeminiPolicy, GEMINI_SETTINGS, geminiFailure, geminiProcessEnv, parseAgentOutput, registerWorkWatch } from '../src/commands/work-watch.js';
 
 vi.mock('node:child_process', () => ({ execFile: vi.fn(), spawn: vi.fn() }));
+vi.mock('node:os', async (importOriginal) => {
+  const os = await importOriginal<typeof import('node:os')>();
+  return { ...os, homedir: () => testHome };
+});
 vi.mock('../src/api.js', () => ({ fnRequest: vi.fn() }));
+
+let testHome: string;
+const originalExit = process.exitCode;
+const fixture = { id:'fixture', kind:'draft_agent', title:'Synthetic ACA test', context:{ request:'Draft a fictional agent', current:null, columns:[], instructions_shape:'Return a test draft.', draft_schema:{}, rules:[] } };
+const event = (result:object) => JSON.stringify({event:'result', result}) + '\n';
 
 async function watch() {
   const cli = new Command().exitOverride();
@@ -18,68 +28,81 @@ async function watch() {
   await cli.parseAsync(['work','watch','--agent','gemini','--once','--concurrency','1'], { from:'user' });
 }
 
-const fixture = { id:'fixture', kind:'draft_agent', title:'Synthetic ACA test', context:{ request:'Draft a fictional agent', current:null, columns:[], instructions_shape:'Return a test draft.', draft_schema:{}, rules:[] } };
-const originalExit = process.exitCode;
+function setupProfile(settings = GEMINI_SETTINGS) {
+  const dir = join(testHome,'.aca','gemini-subscription','.gemini','antigravity-cli');
+  mkdirSync(dir, {recursive:true});
+  writeFileSync(join(dir,'settings.json'),JSON.stringify(settings));
+}
+
 function fakeGemini(stdout: string, exitCode: number) {
-  vi.mocked(execFile).mockImplementation((_agent, args, _opts, cb) => {
-    expect(args).toEqual(['--version']);
-    cb(null, '0.40.0', '');
+  vi.mocked(execFile).mockImplementation((agent, args, opts, cb) => {
+    expect(agent).toBe('agy');
+    expect(args).toEqual(['usage','--json']);
+    expect(opts.env?.GEMINI_API_KEY).toBeUndefined();
+    cb(null, JSON.stringify({status:'SUCCESS',response:'Gemini quota: 95% remaining'}), '');
   });
-  vi.mocked(spawn).mockImplementation((_agent, args, opts) => {
-    const dir = String(opts?.cwd);
-    const settings = JSON.parse(readFileSync(join(dir,'.gemini','settings.json'),'utf8'));
-    expect(settings.tools.core).toEqual(['google_web_search','web_fetch']);
-    expect(settings.admin.mcp.enabled).toBe(false);
-    expect(settings.hooksConfig.enabled).toBe(false);
-    expect(opts?.env?.HOME).toBe(dir);
-    expect(opts?.env?.GEMINI_API_KEY).toBe('synthetic');
+  vi.mocked(spawn).mockImplementation((agent, args, opts) => {
+    expect(agent).toBe('agy');
+    expect(opts?.env?.HOME).toBe(join(testHome,'.aca','gemini-subscription'));
+    expect(opts?.env?.GEMINI_API_KEY).toBeUndefined();
     expect(opts?.env?.ACA_TOKEN).toBeUndefined();
     expect((args ?? []).join(' ')).not.toContain('Draft a fictional agent');
     const child = Object.assign(new EventEmitter(), { stdin:new PassThrough(), stdout:new PassThrough(), stderr:new PassThrough(), kill:vi.fn() });
     child.stdin.once('data', (data) => {
-      expect(String(data)).toContain('Draft a fictional agent');
+      expect(JSON.parse(String(data)).message.content).toContain('Draft a fictional agent');
       queueMicrotask(() => { child.stdout.end(stdout); child.emit('close', exitCode); });
     });
     return child as unknown as ReturnType<typeof spawn>;
   });
 }
 
-describe('Gemini watcher', () => {
+describe('Antigravity subscription watcher', () => {
   beforeEach(() => {
+    testHome = mkdtempSync(join(tmpdir(),'aca-agy-test-'));
     vi.resetAllMocks();
-    vi.stubEnv('GEMINI_API_KEY', 'synthetic');
-    vi.stubEnv('ACA_TOKEN', 'never-forward');
-    vi.stubEnv('ACA_RUNNER', '');
+    vi.stubEnv('GEMINI_API_KEY','never-forward');
+    vi.stubEnv('AGY_ADC_AUTH','true');
+    vi.stubEnv('ACA_TOKEN','never-forward');
+    vi.stubEnv('ACA_RUNNER','');
   });
-  afterEach(() => { vi.unstubAllEnvs(); process.exitCode = originalExit; });
-  it('uses the documented JSON response envelope and refuses errors or arrays', () => {
-    expect(parseAgentOutput('gemini', JSON.stringify({ response:'{ "status": "found" }', stats:{} }), null)).toEqual({status:'found'});
-    expect(() => parseAgentOutput('gemini', JSON.stringify({ response:'[]' }), null)).toThrow('JSON object');
-    expect(() => parseAgentOutput('gemini', JSON.stringify({ response:'{"ok":true}', error:{message:'failure'} }), null)).toThrow('successful response');
-    expect(geminiFailure(JSON.stringify({error:{code:429}}),'',1)?.message).toContain('quota');
+  afterEach(() => { vi.unstubAllEnvs(); process.exitCode = originalExit; rmSync(testHome,{recursive:true,force:true}); });
+  it('reads the documented result event but rejects interrupted or invalid replies', () => {
+    const success = (response: string) => event({status:'SUCCESS',response});
+    expect(parseAgentOutput('gemini', success('{"status":"found"}'),null)).toEqual({status:'found'});
+    expect(() => parseAgentOutput('gemini', success('[]'),null)).toThrow('JSON object');
+    expect(() => parseAgentOutput('gemini', event({status:'ERROR',response:'{"ok":true}'}),null)).toThrow('successful response');
+    expect(geminiFailure(event({status:'ERROR',error:'429: quota exhausted'}),'',1)?.message).toContain('quota');
   });
-  it('limits the subprocess environment and passes model overrides as arguments', () => {
-    const env = agentEnv('gemini', {HOME:'/real', PATH:'/bin', GEMINI_API_KEY:'synthetic', GOOGLE_API_KEY:'no', ACA_TOKEN:'no', ACA_BASE_URL:'no'});
-    expect(geminiProcessEnv('/isolated',env)).toEqual({PATH:'/bin', GEMINI_API_KEY:'synthetic', HOME:'/isolated', USERPROFILE:'/isolated', GEMINI_CLI_HOME:'/isolated'});
+  it('drops key and billing env variables and pins a Gemini model', () => {
+    const env = agentEnv('gemini', {HOME:'/real', PATH:'/bin', GEMINI_API_KEY:'no', GOOGLE_API_KEY:'no', ACA_TOKEN:'no', AGY_ADC_AUTH:'yes'});
+    expect(geminiProcessEnv('/isolated',env)).toEqual({PATH:'/bin', HOME:'/isolated', USERPROFILE:'/isolated'});
     expect(agentArgs('gemini','private',{}, { schema:'', last:'' },'gemini-example')).toEqual([
-      '--output-format','json','--approval-mode','default','--extensions','none','--allowed-mcp-server-names','__aca_no_mcp__','--model','gemini-example',
+      '--input-format','stream-json','--output-format','stream-json','--mode=plan','--sandbox','--disable-slash-commands','--model','gemini-example',
     ]);
   });
-  it('never polls for tasks without a configured key', async () => {
-    vi.stubEnv('GEMINI_API_KEY','');
-    await expect(watch()).rejects.toThrow('GEMINI_API_KEY');
-    expect(fnRequest).not.toHaveBeenCalled();
-    expect(execFile).not.toHaveBeenCalled();
+  it('rejects metered configuration or weakened permissions', () => {
+    expect(() => assertGeminiPolicy({...GEMINI_SETTINGS,useG1Credits:true})).toThrow('quota');
+    expect(() => assertGeminiPolicy({...GEMINI_SETTINGS,modelProvider:'gemini'})).toThrow('quota');
+    expect(() => assertGeminiPolicy({...GEMINI_SETTINGS,permissions:{allow:['command(*)'],deny:[]}})).toThrow('quota');
   });
-  it('completes a synthetic ACA job with Gemini JSON and no direct network', async () => {
-    fakeGemini(JSON.stringify({response:'{"name":"Fictional"}'}), 0);
+  it('never polls without a profile or a confirmed quota report', async () => {
+    await expect(watch()).rejects.toThrow('gemini-login');
+    expect(execFile).not.toHaveBeenCalled();
+    setupProfile();
+    vi.mocked(execFile).mockImplementation((_agent,_args,_opts,cb) => cb(null,'{"status":"ERROR","error":"authentication required"}',''));
+    await expect(watch()).rejects.toThrow('No ACA tasks were claimed');
+    expect(fnRequest).not.toHaveBeenCalled();
+  });
+  it('completes a mock ACA job from the signed-in-antigravity result envelope', async () => {
+    setupProfile();
+    fakeGemini(event({status:'SUCCESS',response:'{"name":"Fictional"}'}), 0);
     vi.mocked(fnRequest).mockResolvedValueOnce({tasks:[fixture]}).mockResolvedValueOnce(undefined).mockResolvedValueOnce({tasks:[]});
     await watch();
     expect(vi.mocked(fnRequest).mock.calls.some((c)=>JSON.stringify(c).includes('"draft":{"name":"Fictional"}'))).toBe(true);
-    expect(vi.mocked(spawn).mock.calls[0]?.[0]).toBe('gemini');
   });
-  it('releases work and stops on a rejected key', async () => {
-    fakeGemini(JSON.stringify({error:{code:403,message:'PERMISSION_DENIED'}}), 1);
+  it('releases work and stops on quota exhaustion', async () => {
+    setupProfile();
+    fakeGemini(event({status:'ERROR',error:'429 quota exceeded'}), 1);
     vi.mocked(fnRequest).mockResolvedValueOnce({tasks:[fixture]}).mockResolvedValueOnce(undefined);
     await watch();
     expect(fnRequest).toHaveBeenCalledTimes(2);

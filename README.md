@@ -181,18 +181,18 @@ For Claude Code, use a Claude subscription account and let the native CLI store 
 
 The workspace AI engine must be set to **Your agent** for AI columns, previews, and drafts to reach the watcher. Claude Code uses Sonnet by default. Pass `--model` to select another model your subscription supports. If the native CLI reports a subscription limit, the watcher returns unfinished work to the queue and stops.
 
-For Gemini, install [Gemini CLI](https://geminicli.com/docs/get-started/installation/) and configure
-`GEMINI_API_KEY` in the same terminal using [Google’s API-key setup](https://geminicli.com/docs/get-started/authentication/#use-gemini-api-key).
-The key stays on your machine, and Google API usage and quotas apply. This watcher does not use a
-Google AI subscription login or fall back to another provider.
+For Gemini, install [Google Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`).
+Use Google AI Pro or Ultra in the dedicated ACA profile, not a Google Cloud project or Gemini API key:
 
 ```bash
+aca work gemini-login
 aca work watch --agent gemini
 ```
 
-The watcher checks the key is set and Gemini CLI is installed before claiming tasks. It runs in a
-temporary workspace with only the built-in web tools enabled; it stops and releases unfinished work
-on a recognised Gemini authentication or quota error.
+The login command opens Antigravity so you can sign in. ACA checks the included quota report before
+taking work; the dedicated profile disables extra AI credits and does not inherit API credentials,
+MCP tools or workspace files. If Google rejects the login or reports a quota limit while running,
+ACA stops and releases unfinished work. It does not fall back to another provider.
 
 ### PlusVibe
 Run PlusVibe from ACA once it's connected in Settings > Integrations. Every command takes `--connection <id>`, needed only when the organization has several PlusVibe workspaces.

@@ -1,7 +1,7 @@
 import type { Command } from 'commander';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { hostname, tmpdir } from 'node:os';
+import { homedir, hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fnRequest } from '../api.js';
 import { fail } from '../output.js';
@@ -16,7 +16,7 @@ const FN = 'api-agent-tasks';
 export const WATCH_KINDS = ['research_rows', 'draft_agent'] as const;
 
 export type AgentName = 'claude' | 'codex' | 'grok' | 'gemini';
-export const AGENTS: Record<AgentName, string> = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', gemini: 'Gemini CLI' };
+export const AGENTS: Record<AgentName, string> = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', gemini: 'Gemini via Antigravity' };
 
 interface ResearchRow { row_id: number; label: string; inputs: Record<string, unknown>; instructions: string }
 interface ResearchContext {
@@ -126,9 +126,9 @@ export function agentArgs(agent: AgentName, prompt: string, schema: Record<strin
       '--output-schema', files.schema, '-o', files.last, ...(model ? ['-m', model] : []), prompt];
   }
   if (agent === 'gemini') {
-    // The prompt is sent over stdin, not included in the process argument list.
-    return ['--output-format', 'json', '--approval-mode', 'default', '--extensions', 'none',
-      '--allowed-mcp-server-names', '__aca_no_mcp__', ...(model ? ['--model', model] : [])];
+    // A single streaming turn holds the ACA prompt in stdin, not process arguments.
+    return ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode=plan', '--sandbox',
+      '--disable-slash-commands', '--model', model ?? GEMINI_DEFAULT_MODEL];
   }
   // No --json-schema for Grok: it forces every in-between message into the schema and then rejects the run.
   // The prompt asks for the JSON and parseAgentOutput takes the last object in the reply.
@@ -142,11 +142,13 @@ export function agentArgs(agent: AgentName, prompt: string, schema: Record<strin
 export function parseAgentOutput(agent: AgentName, stdout: string, lastMessage: string | null): unknown {
   if (agent === 'codex') return extractJson(lastMessage ?? stdout);
   if (agent === 'gemini') {
-    const out = extractJson(stdout) as { response?: string; error?: unknown };
-    if (out?.error || typeof out?.response !== 'string') throw new Error('Gemini CLI did not return a successful response.');
+    const out = antigravityResult(stdout);
+    if (out?.status !== 'SUCCESS' || out.error || typeof out.response !== 'string') {
+      throw new Error('Antigravity CLI did not return a successful response.');
+    }
     let answer: unknown;
-    try { answer = extractJson(out.response); } catch { throw new Error('Gemini CLI did not return valid JSON.'); }
-    if (!answer || typeof answer !== 'object' || Array.isArray(answer)) throw new Error('Gemini CLI did not return a JSON object.');
+    try { answer = extractJson(out.response); } catch { throw new Error('Antigravity CLI did not return valid JSON.'); }
+    if (!answer || typeof answer !== 'object' || Array.isArray(answer)) throw new Error('Antigravity CLI did not return a JSON object.');
     return answer;
   }
   const out = extractJson(stdout) as { is_error?: boolean; structured_output?: unknown; result?: string; text?: string; type?: string; message?: string };
@@ -171,7 +173,7 @@ const CLAUDE_SUBSCRIPTIONS = new Set(['pro', 'max', 'ultra', 'team', 'enterprise
 
 export function agentEnv(agent: AgentName, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   if (agent === 'grok') return env;
-  const configDirectory = agent === 'codex' ? 'CODEX_HOME' : agent === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'GEMINI_API_KEY';
+  const configDirectory = agent === 'codex' ? 'CODEX_HOME' : agent === 'claude' ? 'CLAUDE_CONFIG_DIR' : '';
   return Object.fromEntries(Object.entries(env).filter(([key]) =>
     NATIVE_AGENT_ENV.has(key.toUpperCase()) || key.toUpperCase() === configDirectory
   ));
@@ -180,49 +182,99 @@ export function agentEnv(agent: AgentName, env: NodeJS.ProcessEnv = process.env)
 class AgentLoginError extends Error {}
 class AgentLimitError extends Error {}
 
-const GEMINI_WEB_TOOLS = ['google_web_search', 'web_fetch'];
+const GEMINI_DEFAULT_MODEL = 'gemini-3.6-flash-medium';
+const GEMINI_PROFILE = () => join(homedir(), '.aca', 'gemini-subscription');
+const geminiSettingsFile = (home: string) => join(home, '.gemini', 'antigravity-cli', 'settings.json');
 export const GEMINI_SETTINGS = {
-  security: { auth: { selectedType: 'gemini-api-key' }, disableYoloMode: true },
-  tools: { core: GEMINI_WEB_TOOLS, allowed: GEMINI_WEB_TOOLS },
-  admin: { mcp: { enabled: false }, extensions: { enabled: false }, skills: { enabled: false } },
-  experimental: { enableAgents: false },
-  hooksConfig: { enabled: false },
-  advanced: { ignoreLocalEnv: true },
-  general: { enableAutoUpdate: false },
+  useG1Credits: false,
+  enableTerminalSandbox: true,
+  allowNonWorkspaceAccess: false,
+  toolPermission: 'request-review',
+  permissions: {
+    allow: [],
+    deny: ['command(*)', 'unsandboxed(*)', 'read_file(*)', 'write_file(*)', 'execute_url(*)', 'mcp(*)'],
+  },
 };
 
-export function geminiProcessEnv(dir: string, env = agentEnv('gemini')): NodeJS.ProcessEnv {
+export function geminiProcessEnv(home: string, env = agentEnv('gemini')): NodeJS.ProcessEnv {
   const clean = Object.fromEntries(Object.entries(env).filter(([key]) =>
-    !/^(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA|XDG_.+|DBUS_SESSION_BUS_ADDRESS)$/i.test(key)));
-  return { ...clean, HOME: dir, USERPROFILE: dir, GEMINI_CLI_HOME: dir };
+    NATIVE_AGENT_ENV.has(key.toUpperCase()) && !/^(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA|XDG_.+)$/i.test(key)));
+  return { ...clean, HOME: home, USERPROFILE: home };
 }
 
-export async function assertGeminiSetup(env = agentEnv('gemini')): Promise<void> {
-  if (!env.GEMINI_API_KEY?.trim()) {
-    throw new AgentLoginError('Gemini CLI requires GEMINI_API_KEY in this terminal. No ACA tasks were claimed.');
+export function assertGeminiPolicy(settings: Record<string, unknown> | null) {
+  const permissions = settings?.permissions as { allow?: unknown[]; deny?: string[] } | undefined;
+  if (!settings || settings.useG1Credits !== false || settings.enableTerminalSandbox !== true ||
+      settings.allowNonWorkspaceAccess !== false || settings.toolPermission !== 'request-review' ||
+      (permissions?.allow?.length ?? 0) > 0 || !GEMINI_SETTINGS.permissions.deny.every((rule) => permissions?.deny?.includes(rule)) ||
+      settings.modelProvider || settings.gcp || settings.enableAdc || settings.customModels) {
+    throw new AgentLoginError('The ACA Antigravity profile must use Google subscription quota with extra credits disabled. Run aca work gemini-login to configure it.');
   }
+}
+
+function verifyGeminiProfile(home: string) {
+  let settings: Record<string, unknown> | null = null;
+  try { settings = JSON.parse(readFileSync(geminiSettingsFile(home), 'utf8')); } catch { /* Missing setup. */ }
+  assertGeminiPolicy(settings);
+}
+
+export async function assertGeminiSetup(home = GEMINI_PROFILE()): Promise<void> {
+  verifyGeminiProfile(home);
   await new Promise<void>((resolve, reject) => {
-    execFile('gemini', ['--version'], { env, cwd: tmpdir(), timeout: 15_000, maxBuffer: 32_768 }, (error) => {
-      if (!error) resolve();
-      else reject(new AgentLoginError(error.code === 'ENOENT'
-        ? 'Gemini CLI is not installed or is missing from PATH. Install @google/gemini-cli.'
-        : 'Gemini CLI did not start. Check that gemini --version works in this terminal.'));
+    execFile('agy', ['usage', '--json'], { env: geminiProcessEnv(home), cwd: tmpdir(), timeout: 20_000, maxBuffer: 128_000 }, (error, stdout) => {
+      if (error?.code === 'ENOENT') {
+        reject(new AgentLoginError('Antigravity CLI (agy) is not installed or is missing from PATH.'));
+        return;
+      }
+      let report: { status?: string; response?: string; error?: unknown } | null = null;
+      try { report = JSON.parse(stdout); } catch { /* Fail closed on an unknown format. */ }
+      if (!error && report?.status === 'SUCCESS' && !report.error && report.response?.trim() &&
+          !/api key|authentication required|not signed in|no quota/i.test(report.response)) resolve();
+      else reject(new AgentLoginError('Could not verify an Antigravity quota report. Run aca work gemini-login, sign in with Google AI Pro or Ultra, and check agy usage is supported. No ACA tasks were claimed.'));
     });
   });
 }
 
-export function geminiFailure(stdout: string, stderr: string, code: number | null): AgentLimitError | AgentLoginError | null {
-  let error: { code?: string | number; message?: string } | undefined;
-  try { error = (extractJson(stdout) as { error?: typeof error })?.error; } catch { /* stderr-only exit */ }
-  if (code === 0 && !error) return null;
-  const detail = [error?.code, error?.message, stderr].join(' ');
-  if (/\b(?:429|RESOURCE_EXHAUSTED|quota|rate[_ -]?limit)\b/i.test(detail)) {
-    return new AgentLimitError('Google reported a Gemini quota or rate limit.');
-  }
-  if (/\b(?:401|403|UNAUTHENTICATED|PERMISSION_DENIED|API_KEY_INVALID)\b|api key.{0,30}(?:invalid|not valid|not found|missing)/i.test(detail)) {
-    return new AgentLoginError('Google rejected Gemini authentication. Check GEMINI_API_KEY and the project’s Gemini API access.');
+function antigravityResult(stdout: string): { status?: string; response?: string; error?: string } | null {
+  for (const line of stdout.trim().split(/\r?\n/).reverse()) {
+    try {
+      const row = JSON.parse(line);
+      if (row?.event === 'result' && row.result && typeof row.result === 'object') return row.result;
+    } catch { /* Ignore non-event diagnostics. */ }
   }
   return null;
+}
+
+export function geminiFailure(stdout: string, stderr: string, code: number | null): AgentLimitError | AgentLoginError | null {
+  const result = antigravityResult(stdout);
+  if (code === 0 && result?.status === 'SUCCESS') return null;
+  const detail = [result?.error, stderr].join(' ');
+  if (/\b(?:429|RESOURCE_EXHAUSTED|quota|rate[_ -]?limit)\b/i.test(detail)) {
+    return new AgentLimitError('Google reported an Antigravity quota or rate limit.');
+  }
+  if (/\b(?:401|403|UNAUTHENTICATED|PERMISSION_DENIED)\b|authentication required|not signed in|sign in to/i.test(detail)) {
+    return new AgentLoginError('Google rejected Antigravity authentication. Check the subscription sign-in with aca work gemini-login.');
+  }
+  return null;
+}
+
+async function startGeminiLogin() {
+  const home = GEMINI_PROFILE();
+  const file = geminiSettingsFile(home);
+  mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true, mode: 0o700 });
+  // This is the dedicated ACA profile, never the ordinary Antigravity profile.
+  writeFileSync(file, JSON.stringify(GEMINI_SETTINGS, null, 2) + '\n', { mode: 0o600 });
+  const dir = mkdtempSync(join(tmpdir(), 'aca-agy-login-'));
+  try {
+    console.log('Sign in with the Google account that has AI Pro or Ultra. Exit Antigravity after sign-in; do not enter ACA data here.');
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn('agy', ['--mode=plan', '--sandbox'], { cwd: dir, env: geminiProcessEnv(home), stdio: 'inherit' });
+      child.on('error', () => reject(new AgentLoginError('Install Antigravity CLI (agy) and add it to PATH first.')));
+      child.on('close', (code) => code === 0 ? resolve() : reject(new AgentLoginError('Antigravity sign-in setup exited without confirmation.')));
+    });
+    await assertGeminiSetup(home);
+    console.log('Antigravity quota verified. Start with aca work watch --agent gemini.');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 /** Native subscription caps can be printed as a failed JSON result or a stderr error. */
@@ -279,23 +331,19 @@ const children = new Set<ChildProcess>();
 export async function runAgent(agent: AgentName, prompt: string, schema: Record<string, unknown>, opts: { model?: string; timeoutMs: number }): Promise<unknown> {
   const env = agentEnv(agent);
   if (agent === 'claude' || agent === 'codex') await assertSubscriptionLogin(agent, env);
-  if (agent === 'gemini' && !env.GEMINI_API_KEY?.trim()) throw new AgentLoginError('Set GEMINI_API_KEY before starting Gemini CLI.');
+  if (agent === 'gemini') verifyGeminiProfile(GEMINI_PROFILE());
   const dir = mkdtempSync(join(tmpdir(), 'aca-agent-'));
   const files = { schema: join(dir, 'schema.json'), last: join(dir, 'last.txt') };
   try {
     writeFileSync(files.schema, JSON.stringify(schema));
-    if (agent === 'gemini') {
-      mkdirSync(join(dir, '.gemini'), { mode: 0o700 });
-      writeFileSync(join(dir, '.gemini', 'settings.json'), JSON.stringify(GEMINI_SETTINGS), { mode: 0o600 });
-    }
     const { stdout, stderr, code } = await new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve, reject) => {
       const gemini = agent === 'gemini';
-      const child = spawn(agent, agentArgs(agent, prompt, schema, files, opts.model), {
-        cwd: dir, stdio: [gemini ? 'pipe' : 'ignore', 'pipe', 'pipe'], env: gemini ? geminiProcessEnv(dir, env) : env,
+      const child = spawn(gemini ? 'agy' : agent, agentArgs(agent, prompt, schema, files, opts.model), {
+        cwd: dir, stdio: [gemini ? 'pipe' : 'ignore', 'pipe', 'pipe'], env: gemini ? geminiProcessEnv(GEMINI_PROFILE(), env) : env,
       });
       if (gemini) {
         child.stdin?.on('error', () => { /* An early exit is reported by the child. */ });
-        child.stdin?.end(prompt);
+        child.stdin?.end(JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n');
       }
       children.add(child);
       let stdout = '';
@@ -362,9 +410,14 @@ export function registerWorkWatch(program: Command): void {
   if (!work) throw new Error('register the work command first');
 
   work
+    .command('gemini-login')
+    .description('Sign in to the dedicated ACA Antigravity profile with your Google subscription')
+    .action(startGeminiLogin);
+
+  work
     .command('watch')
     .description('Run AI columns, tests and workflow steps with your local agent CLI')
-    .requiredOption('--agent <agent>', 'claude, codex, grok or gemini (Gemini requires GEMINI_API_KEY)')
+    .requiredOption('--agent <agent>', 'claude, codex, grok or gemini (Gemini uses the Google subscription in Antigravity CLI)')
     .option('--concurrency <n>', 'Rows researched at once', '3')
     .option('--model <model>', 'Model for the agent CLI (Claude defaults to sonnet)')
     .option('--timeout <seconds>', 'Give up on one row after this long', '300')
@@ -372,6 +425,9 @@ export function registerWorkWatch(program: Command): void {
     .action(async (opts: { agent: string; concurrency: string; model?: string; timeout: string; once?: boolean }) => {
       const agent = opts.agent.toLowerCase() as AgentName;
       if (!Object.hasOwn(AGENTS, agent)) fail('--agent is claude, codex, grok or gemini');
+      if (agent === 'gemini' && opts.model && !/^gemini-[a-z0-9][a-z0-9-]*$/i.test(opts.model)) {
+        fail('The Google subscription runner requires a Gemini model slug.');
+      }
       const concurrency = Math.min(10, Math.max(1, Number(opts.concurrency) || 3));
       const timeoutMs = Math.max(30, Number(opts.timeout) || 300) * 1000;
       if (agent === 'grok') {
@@ -480,9 +536,10 @@ export function registerWorkWatch(program: Command): void {
       console.log(`${label}: watching for AI work (agent columns, agent tests, workflow AI steps). ${concurrency} at a time. Ctrl-C to stop.`);
       while (!stopping) {
         if (inflight.size >= maxTasks) { await Promise.race(inflight.values()); continue; }
-        if (agent === 'claude' || agent === 'codex') {
+        if (agent === 'claude' || agent === 'codex' || agent === 'gemini') {
           try {
-            await assertSubscriptionLogin(agent);
+            if (agent === 'gemini') verifyGeminiProfile(GEMINI_PROFILE());
+            else await assertSubscriptionLogin(agent);
           } catch (error) {
             stopping = true;
             await Promise.all(inflight.values());

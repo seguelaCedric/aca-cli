@@ -5,7 +5,7 @@ All notable changes to `aca-cli` are documented here. Format loosely follows [Ke
 ## [0.16.0] - 2026-12-10
 
 ### Added
-- Run AI table work, agent previews and agent drafts with `aca work watch --agent gemini`. Uses Gemini CLI with a locally configured `GEMINI_API_KEY`.
+- Run AI table work, agent previews and agent drafts with `aca work watch --agent gemini`. Uses the Google subscription sign-in in Antigravity CLI with extra credits disabled.
 
 ## [0.15.0] - 2026-12-07
 
