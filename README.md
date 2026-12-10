@@ -186,11 +186,12 @@ Use Google AI Pro or Ultra in the dedicated ACA profile, not a Google Cloud proj
 
 ```bash
 aca work gemini-login
+aca work gemini-check
 aca work watch --agent gemini
 ```
 
 The login command opens Antigravity so you can sign in. ACA checks the included quota report before
-taking work; the dedicated profile disables extra AI credits and does not inherit API credentials,
+taking work. This runner only takes work submitted by the same signed-in ACA user; scheduled and shared workflow jobs are excluded. The dedicated profile disables extra AI credits and does not inherit API credentials,
 MCP tools or workspace files. If Google rejects the login or reports a quota limit while running,
 ACA stops and releases unfinished work. It does not fall back to another provider.
 

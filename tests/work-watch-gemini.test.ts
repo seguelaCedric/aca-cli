@@ -96,17 +96,26 @@ describe('Antigravity subscription watcher', () => {
   it('completes a mock ACA job from the signed-in-antigravity result envelope', async () => {
     setupProfile();
     fakeGemini(event({status:'SUCCESS',response:'{"name":"Fictional"}'}), 0);
-    vi.mocked(fnRequest).mockResolvedValueOnce({tasks:[fixture]}).mockResolvedValueOnce(undefined).mockResolvedValueOnce({tasks:[]});
+    vi.mocked(fnRequest).mockResolvedValueOnce({scope:'personal-gemini-v1',tasks:[fixture]}).mockResolvedValueOnce(undefined).mockResolvedValueOnce({scope:'personal-gemini-v1',tasks:[]});
     await watch();
     expect(vi.mocked(fnRequest).mock.calls.some((c)=>JSON.stringify(c).includes('"draft":{"name":"Fictional"}'))).toBe(true);
+  });
+  it('refuses an older or incorrectly scoped queue before invoking the runner', async () => {
+    setupProfile();
+    fakeGemini(event({status:'SUCCESS',response:'{}'}), 0);
+    vi.mocked(fnRequest).mockResolvedValueOnce({tasks:[fixture]});
+    await expect(watch()).rejects.toThrow('owner-only queue');
+    expect(fnRequest).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fnRequest).mock.calls[0]?.[2]).toMatchObject({action:'next-gemini-v1'});
+    expect(spawn).not.toHaveBeenCalled();
   });
   it('releases work and stops on quota exhaustion', async () => {
     setupProfile();
     fakeGemini(event({status:'ERROR',error:'429 quota exceeded'}), 1);
-    vi.mocked(fnRequest).mockResolvedValueOnce({tasks:[fixture]}).mockResolvedValueOnce(undefined);
+    vi.mocked(fnRequest).mockResolvedValueOnce({scope:'personal-gemini-v1',tasks:[fixture]}).mockResolvedValueOnce(undefined);
     await watch();
     expect(fnRequest).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(fnRequest).mock.calls[1]?.[2]).toMatchObject({action:'release'});
+    expect(vi.mocked(fnRequest).mock.calls[1]?.[2]).toMatchObject({action:'release-gemini-v1'});
     expect(process.exitCode).toBe(1);
   });
 });

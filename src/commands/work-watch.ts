@@ -415,6 +415,21 @@ export function registerWorkWatch(program: Command): void {
     .action(startGeminiLogin);
 
   work
+    .command('gemini-check')
+    .description('Check Google subscription quota and run one fictional prompt without touching the ACA queue')
+    .action(async () => {
+      await assertGeminiSetup();
+      const test = await runAgent('gemini',
+        'Return this exact JSON object, without using tools: {"aca_subscription_check":"ok"}',
+        { type: 'object', properties: { aca_subscription_check: { const: 'ok' } } },
+        { timeoutMs: 60_000 });
+      if ((test as { aca_subscription_check?: string })?.aca_subscription_check !== 'ok') {
+        throw new Error('The fictional Gemini check did not return the expected response.');
+      }
+      console.log('Gemini responded through the Google subscription. No ACA tasks were read or changed.');
+    });
+
+  work
     .command('watch')
     .description('Run AI columns, tests and workflow steps with your local agent CLI')
     .requiredOption('--agent <agent>', 'claude, codex, grok or gemini (Gemini uses the Google subscription in Antigravity CLI)')
@@ -466,8 +481,10 @@ export function registerWorkWatch(program: Command): void {
         }
       };
 
+      const personal = agent === 'gemini';
+      const actionFor = (action: 'next' | 'complete' | 'release') => personal ? `${action}-gemini-v1` : action;
       const release = async (id: string) => {
-        await fnRequest('POST', FN, { resource: 'tasks', id, action: 'release' }, {}).catch(() => undefined);
+        await fnRequest('POST', FN, { resource: 'tasks', id, action: actionFor('release') }, {}).catch(() => undefined);
       };
 
       const handle = async (task: Task) => {
@@ -476,7 +493,7 @@ export function registerWorkWatch(program: Command): void {
           if (task.kind === 'draft_agent') {
             const ctx = task.context as DraftContext;
             const draft = await pool.run(() => run(draftPrompt(ctx), ctx.draft_schema));
-            await fnRequest('POST', FN, { resource: 'tasks', id: task.id, action: 'complete' }, { result: { draft } });
+            await fnRequest('POST', FN, { resource: 'tasks', id: task.id, action: actionFor('complete') }, { result: { draft } });
             fullFailures = 0;
             console.log(`✓ ${task.title} (${secs(t0)})`);
             return;
@@ -513,7 +530,7 @@ export function registerWorkWatch(program: Command): void {
           }
           fullFailures = 0;
           const res = await fnRequest<{ written?: number; found?: number; not_found?: number; errors?: number; note?: string }>(
-            'POST', FN, { resource: 'tasks', id: task.id, action: 'complete' }, { result: { rows: done } },
+            'POST', FN, { resource: 'tasks', id: task.id, action: actionFor('complete') }, { result: { rows: done } },
           );
           console.log(`✓ ${task.title}: ${res.found ?? 0} found, ${res.not_found ?? 0} not found${res.errors ? `, ${res.errors} errors` : ''} (${secs(t0)})${res.note ? `  ${res.note}` : ''}`);
         } catch (e) {
@@ -548,11 +565,19 @@ export function registerWorkWatch(program: Command): void {
         }
         let tasks: Task[] = [];
         try {
-          const data = await fnRequest<{ tasks: Task[] }>('POST', FN, { resource: 'tasks', action: 'next' }, {
-            kinds: [...WATCH_KINDS], limit: maxTasks - inflight.size, claim: true,
-          });
+          const data = await fnRequest<{ tasks: Task[]; scope?: string }>('POST', FN,
+            { resource: 'tasks', action: actionFor('next') },
+            personal ? { limit: maxTasks - inflight.size } : { kinds: [...WATCH_KINDS], limit: maxTasks - inflight.size, claim: true });
+          if (personal && data.scope !== 'personal-gemini-v1') {
+            throw new AgentLoginError('ACA did not confirm an owner-only queue. Gemini will not process tasks.');
+          }
           tasks = data.tasks ?? [];
         } catch (e) {
+          if (personal) {
+            stopping = true;
+            await Promise.all(inflight.values());
+            throw new AgentLoginError(`Personal Gemini queue unavailable: ${(e as Error).message}`);
+          }
           console.error(`Could not reach ACA: ${(e as Error).message}`);
           await sleep(15_000);
           continue;
