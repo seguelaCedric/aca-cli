@@ -1,12 +1,12 @@
 import type { Command } from 'commander';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fnRequest } from '../api.js';
 import { fail } from '../output.js';
 
-// `aca work watch --agent claude|codex|grok`: runs the org's AI work (AI agent columns, agent tests,
+// `aca work watch --agent claude|codex|grok|gemini`: runs the org's AI work (AI agent columns, agent tests,
 // workflow AI steps, "describe it" agent drafts) on the agent CLI this machine is logged into, so it
 // uses the native login. Claude Code and Codex require a verified subscription login. It claims
 // research_rows and draft_agent tasks from the queue,
@@ -15,8 +15,8 @@ import { fail } from '../output.js';
 const FN = 'api-agent-tasks';
 export const WATCH_KINDS = ['research_rows', 'draft_agent'] as const;
 
-export type AgentName = 'claude' | 'codex' | 'grok';
-export const AGENTS: Record<AgentName, string> = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok' };
+export type AgentName = 'claude' | 'codex' | 'grok' | 'gemini';
+export const AGENTS: Record<AgentName, string> = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', gemini: 'Gemini CLI' };
 
 interface ResearchRow { row_id: number; label: string; inputs: Record<string, unknown>; instructions: string }
 interface ResearchContext {
@@ -125,6 +125,11 @@ export function agentArgs(agent: AgentName, prompt: string, schema: Record<strin
     return ['--search', '--ask-for-approval', 'never', 'exec', '--ignore-user-config', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only',
       '--output-schema', files.schema, '-o', files.last, ...(model ? ['-m', model] : []), prompt];
   }
+  if (agent === 'gemini') {
+    // The prompt is sent over stdin, not included in the process argument list.
+    return ['--output-format', 'json', '--approval-mode', 'default', '--extensions', 'none',
+      '--allowed-mcp-server-names', '__aca_no_mcp__', ...(model ? ['--model', model] : [])];
+  }
   // No --json-schema for Grok: it forces every in-between message into the schema and then rejects the run.
   // The prompt asks for the JSON and parseAgentOutput takes the last object in the reply.
   // Only its two web tools, pre-approved: headless Grok cancels the turn on anything it would have to ask about,
@@ -136,6 +141,14 @@ export function agentArgs(agent: AgentName, prompt: string, schema: Record<strin
 /** The answer object from a run's stdout (or Codex's last-message file). */
 export function parseAgentOutput(agent: AgentName, stdout: string, lastMessage: string | null): unknown {
   if (agent === 'codex') return extractJson(lastMessage ?? stdout);
+  if (agent === 'gemini') {
+    const out = extractJson(stdout) as { response?: string; error?: unknown };
+    if (out?.error || typeof out?.response !== 'string') throw new Error('Gemini CLI did not return a successful response.');
+    let answer: unknown;
+    try { answer = extractJson(out.response); } catch { throw new Error('Gemini CLI did not return valid JSON.'); }
+    if (!answer || typeof answer !== 'object' || Array.isArray(answer)) throw new Error('Gemini CLI did not return a JSON object.');
+    return answer;
+  }
   const out = extractJson(stdout) as { is_error?: boolean; structured_output?: unknown; result?: string; text?: string; type?: string; message?: string };
   if (out?.type === 'error') throw new Error(out.message ?? 'the agent failed');
   if (out?.is_error) throw new Error(String(out.result ?? 'the agent failed').slice(0, 300));
@@ -158,7 +171,7 @@ const CLAUDE_SUBSCRIPTIONS = new Set(['pro', 'max', 'ultra', 'team', 'enterprise
 
 export function agentEnv(agent: AgentName, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   if (agent === 'grok') return env;
-  const configDirectory = agent === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR';
+  const configDirectory = agent === 'codex' ? 'CODEX_HOME' : agent === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'GEMINI_API_KEY';
   return Object.fromEntries(Object.entries(env).filter(([key]) =>
     NATIVE_AGENT_ENV.has(key.toUpperCase()) || key.toUpperCase() === configDirectory
   ));
@@ -167,9 +180,54 @@ export function agentEnv(agent: AgentName, env: NodeJS.ProcessEnv = process.env)
 class AgentLoginError extends Error {}
 class AgentLimitError extends Error {}
 
+const GEMINI_WEB_TOOLS = ['google_web_search', 'web_fetch'];
+export const GEMINI_SETTINGS = {
+  security: { auth: { selectedType: 'gemini-api-key' }, disableYoloMode: true },
+  tools: { core: GEMINI_WEB_TOOLS, allowed: GEMINI_WEB_TOOLS },
+  admin: { mcp: { enabled: false }, extensions: { enabled: false }, skills: { enabled: false } },
+  experimental: { enableAgents: false },
+  hooksConfig: { enabled: false },
+  advanced: { ignoreLocalEnv: true },
+  general: { enableAutoUpdate: false },
+};
+
+export function geminiProcessEnv(dir: string, env = agentEnv('gemini')): NodeJS.ProcessEnv {
+  const clean = Object.fromEntries(Object.entries(env).filter(([key]) =>
+    !/^(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA|XDG_.+|DBUS_SESSION_BUS_ADDRESS)$/i.test(key)));
+  return { ...clean, HOME: dir, USERPROFILE: dir, GEMINI_CLI_HOME: dir };
+}
+
+export async function assertGeminiSetup(env = agentEnv('gemini')): Promise<void> {
+  if (!env.GEMINI_API_KEY?.trim()) {
+    throw new AgentLoginError('Gemini CLI requires GEMINI_API_KEY in this terminal. No ACA tasks were claimed.');
+  }
+  await new Promise<void>((resolve, reject) => {
+    execFile('gemini', ['--version'], { env, cwd: tmpdir(), timeout: 15_000, maxBuffer: 32_768 }, (error) => {
+      if (!error) resolve();
+      else reject(new AgentLoginError(error.code === 'ENOENT'
+        ? 'Gemini CLI is not installed or is missing from PATH. Install @google/gemini-cli.'
+        : 'Gemini CLI did not start. Check that gemini --version works in this terminal.'));
+    });
+  });
+}
+
+export function geminiFailure(stdout: string, stderr: string, code: number | null): AgentLimitError | AgentLoginError | null {
+  let error: { code?: string | number; message?: string } | undefined;
+  try { error = (extractJson(stdout) as { error?: typeof error })?.error; } catch { /* stderr-only exit */ }
+  if (code === 0 && !error) return null;
+  const detail = [error?.code, error?.message, stderr].join(' ');
+  if (/\b(?:429|RESOURCE_EXHAUSTED|quota|rate[_ -]?limit)\b/i.test(detail)) {
+    return new AgentLimitError('Google reported a Gemini quota or rate limit.');
+  }
+  if (/\b(?:401|403|UNAUTHENTICATED|PERMISSION_DENIED|API_KEY_INVALID)\b|api key.{0,30}(?:invalid|not valid|not found|missing)/i.test(detail)) {
+    return new AgentLoginError('Google rejected Gemini authentication. Check GEMINI_API_KEY and the project’s Gemini API access.');
+  }
+  return null;
+}
+
 /** Native subscription caps can be printed as a failed JSON result or a stderr error. */
 export function subscriptionLimit(agent: AgentName, stdout: string, stderr: string, code: number | null): string | null {
-  if (agent === 'grok') return null;
+  if (agent === 'grok' || agent === 'gemini') return null;
   type ClaudeResult = { type?: string; is_error?: boolean; result?: string };
   let result: ClaudeResult | null = null;
   if (agent === 'claude') {
@@ -220,22 +278,39 @@ const children = new Set<ChildProcess>();
 
 export async function runAgent(agent: AgentName, prompt: string, schema: Record<string, unknown>, opts: { model?: string; timeoutMs: number }): Promise<unknown> {
   const env = agentEnv(agent);
-  if (agent !== 'grok') await assertSubscriptionLogin(agent, env);
+  if (agent === 'claude' || agent === 'codex') await assertSubscriptionLogin(agent, env);
+  if (agent === 'gemini' && !env.GEMINI_API_KEY?.trim()) throw new AgentLoginError('Set GEMINI_API_KEY before starting Gemini CLI.');
   const dir = mkdtempSync(join(tmpdir(), 'aca-agent-'));
   const files = { schema: join(dir, 'schema.json'), last: join(dir, 'last.txt') };
-  writeFileSync(files.schema, JSON.stringify(schema));
   try {
+    writeFileSync(files.schema, JSON.stringify(schema));
+    if (agent === 'gemini') {
+      mkdirSync(join(dir, '.gemini'), { mode: 0o700 });
+      writeFileSync(join(dir, '.gemini', 'settings.json'), JSON.stringify(GEMINI_SETTINGS), { mode: 0o600 });
+    }
     const { stdout, stderr, code } = await new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve, reject) => {
-      const child = spawn(agent, agentArgs(agent, prompt, schema, files, opts.model), { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], env });
+      const gemini = agent === 'gemini';
+      const child = spawn(agent, agentArgs(agent, prompt, schema, files, opts.model), {
+        cwd: dir, stdio: [gemini ? 'pipe' : 'ignore', 'pipe', 'pipe'], env: gemini ? geminiProcessEnv(dir, env) : env,
+      });
+      if (gemini) {
+        child.stdin?.on('error', () => { /* An early exit is reported by the child. */ });
+        child.stdin?.end(prompt);
+      }
       children.add(child);
       let stdout = '';
       let stderr = '';
-      child.stdout.on('data', (d) => { stdout += d; });
-      child.stderr.on('data', (d) => { stderr += d; if (stderr.length > 200_000) stderr = stderr.slice(-100_000); });
+      child.stdout?.on('data', (d) => { stdout += d; });
+      child.stderr?.on('data', (d) => { stderr += d; if (stderr.length > 200_000) stderr = stderr.slice(-100_000); });
       const timer = setTimeout(() => { child.kill('SIGTERM'); reject(new Error(`timed out after ${Math.round(opts.timeoutMs / 1000)} s`)); }, opts.timeoutMs);
       child.on('error', (e) => { clearTimeout(timer); children.delete(child); reject(e); });
       child.on('close', (code) => { clearTimeout(timer); children.delete(child); resolve({ stdout, stderr, code }); });
     });
+    if (agent === 'gemini') {
+      const failure = geminiFailure(stdout, stderr, code);
+      if (failure) throw failure;
+      if (code !== 0) throw new Error(`gemini exited with ${code ?? 'a signal'}; check the CLI in your terminal.`);
+    }
     const limit = subscriptionLimit(agent, stdout, stderr, code);
     if (limit) throw new AgentLimitError(limit);
     let last: string | null = null;
@@ -289,14 +364,14 @@ export function registerWorkWatch(program: Command): void {
   work
     .command('watch')
     .description('Run AI columns, tests and workflow steps with your local agent CLI')
-    .requiredOption('--agent <agent>', 'claude, codex or grok (that CLI must be installed and logged in)')
+    .requiredOption('--agent <agent>', 'claude, codex, grok or gemini (Gemini requires GEMINI_API_KEY)')
     .option('--concurrency <n>', 'Rows researched at once', '3')
     .option('--model <model>', 'Model for the agent CLI (Claude defaults to sonnet)')
     .option('--timeout <seconds>', 'Give up on one row after this long', '300')
     .option('--once', 'Do what is waiting now, then exit (for a scheduled routine)')
     .action(async (opts: { agent: string; concurrency: string; model?: string; timeout: string; once?: boolean }) => {
       const agent = opts.agent.toLowerCase() as AgentName;
-      if (!Object.hasOwn(AGENTS, agent)) fail('--agent is claude, codex or grok');
+      if (!Object.hasOwn(AGENTS, agent)) fail('--agent is claude, codex, grok or gemini');
       const concurrency = Math.min(10, Math.max(1, Number(opts.concurrency) || 3));
       const timeoutMs = Math.max(30, Number(opts.timeout) || 300) * 1000;
       if (agent === 'grok') {
@@ -305,6 +380,8 @@ export function registerWorkWatch(program: Command): void {
           v.on('error', () => fail('grok is not installed (or not on your PATH). Install it and log in, then run this again.'));
           v.on('close', () => resolve());
         });
+      } else if (agent === 'gemini') {
+        await assertGeminiSetup();
       } else {
         await assertSubscriptionLogin(agent);
       }
@@ -318,13 +395,13 @@ export function registerWorkWatch(program: Command): void {
       let stopping = false;
       let fullFailures = 0;
       let idleMs = 3000;
-      let limitReached: AgentLimitError | null = null;
+      let limitReached: AgentLimitError | AgentLoginError | null = null;
       const run = async (prompt: string, schema: Record<string, unknown>) => {
         if (limitReached) throw limitReached;
         try {
           return await runWithRetry(agent, prompt, schema, { model: opts.model, timeoutMs });
         } catch (error) {
-          if (error instanceof AgentLimitError && !limitReached) {
+          if ((error instanceof AgentLimitError || (agent === 'gemini' && error instanceof AgentLoginError)) && !limitReached) {
             limitReached = error;
             stopping = true;
             console.error(AGENTS[agent] + ': ' + error.message + ' Unfinished work will stay in the ACA queue.');
@@ -358,7 +435,7 @@ export function registerWorkWatch(program: Command): void {
               console.log(`  ${out?.status === 'found' ? '✓' : '·'} ${row.label}: ${out?.status ?? 'answered'} (${secs(r0)})`);
               return { ...out, row_id: row.row_id };
             } catch (e) {
-              if (e instanceof AgentLimitError) rowHitLimit = true;
+              if (e instanceof AgentLimitError || (agent === 'gemini' && e instanceof AgentLoginError)) rowHitLimit = true;
               else console.log('  ✗ ' + row.label + ': ' + (e as Error).message + ' (' + secs(r0) + ')');
               return null;
             }
@@ -403,7 +480,7 @@ export function registerWorkWatch(program: Command): void {
       console.log(`${label}: watching for AI work (agent columns, agent tests, workflow AI steps). ${concurrency} at a time. Ctrl-C to stop.`);
       while (!stopping) {
         if (inflight.size >= maxTasks) { await Promise.race(inflight.values()); continue; }
-        if (agent !== 'grok') {
+        if (agent === 'claude' || agent === 'codex') {
           try {
             await assertSubscriptionLogin(agent);
           } catch (error) {
@@ -439,6 +516,7 @@ export function registerWorkWatch(program: Command): void {
         idleMs = Math.min(15_000, idleMs + 2000);
       }
       await Promise.all(inflight.values());
+      if (agent === 'gemini' && limitReached) process.exitCode = 1;
       if (opts.once && !limitReached) console.log('Nothing else waiting.');
     });
 }

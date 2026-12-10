@@ -165,7 +165,7 @@ What your own Claude reads before it works for the business, and the work waitin
 | `aca carousel render --file slides.json --theme noir` | Render slides you wrote into branded images. |
 
 
-#### Run AI table work with a subscription
+#### Run AI table work with a local watcher
 
 Sign in with the native agent CLI before you start the watcher:
 
@@ -180,6 +180,19 @@ aca work watch --agent codex
 For Claude Code, use a Claude subscription account and let the native CLI store the login. For Codex, choose to sign in with ChatGPT. ACA checks the native login before it claims work. Provider API keys, gateway settings from the shell, and cloud-provider credentials stay out of these agent processes. ACA still uses its own CLI token for the task queue.
 
 The workspace AI engine must be set to **Your agent** for AI columns, previews, and drafts to reach the watcher. Claude Code uses Sonnet by default. Pass `--model` to select another model your subscription supports. If the native CLI reports a subscription limit, the watcher returns unfinished work to the queue and stops.
+
+For Gemini, install [Gemini CLI](https://geminicli.com/docs/get-started/installation/) and configure
+`GEMINI_API_KEY` in the same terminal using [Google’s API-key setup](https://geminicli.com/docs/get-started/authentication/#use-gemini-api-key).
+The key stays on your machine, and Google API usage and quotas apply. This watcher does not use a
+Google AI subscription login or fall back to another provider.
+
+```bash
+aca work watch --agent gemini
+```
+
+The watcher checks the key is set and Gemini CLI is installed before claiming tasks. It runs in a
+temporary workspace with only the built-in web tools enabled; it stops and releases unfinished work
+on a recognised Gemini authentication or quota error.
 
 ### PlusVibe
 Run PlusVibe from ACA once it's connected in Settings > Integrations. Every command takes `--connection <id>`, needed only when the organization has several PlusVibe workspaces.
