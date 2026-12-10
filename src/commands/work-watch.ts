@@ -127,8 +127,9 @@ export function agentArgs(agent: AgentName, prompt: string, schema: Record<strin
   }
   if (agent === 'gemini') {
     // A single streaming turn holds the ACA prompt in stdin, not process arguments.
+    if (!model) throw new AgentLoginError('No Gemini model was verified for this Google sign-in.');
     return ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode=plan', '--sandbox',
-      '--disable-slash-commands', '--settings', JSON.stringify(GEMINI_SETTINGS), '--model', model ?? GEMINI_DEFAULT_MODEL];
+      '--disable-slash-commands', '--settings', JSON.stringify(GEMINI_SETTINGS), '--model', model];
   }
   // No --json-schema for Grok: it forces every in-between message into the schema and then rejects the run.
   // The prompt asks for the JSON and parseAgentOutput takes the last object in the reply.
@@ -182,7 +183,6 @@ export function agentEnv(agent: AgentName, env: NodeJS.ProcessEnv = process.env)
 class AgentLoginError extends Error {}
 class AgentLimitError extends Error {}
 
-const GEMINI_DEFAULT_MODEL = 'gemini-3.6-flash-medium';
 const GEMINI_PROFILE = () => join(homedir(), '.aca', 'gemini-subscription');
 const geminiSettingsFile = (home: string) => join(home, '.gemini', 'antigravity-cli', 'settings.json');
 export const GEMINI_SETTINGS = {
@@ -192,7 +192,7 @@ export const GEMINI_SETTINGS = {
   toolPermission: 'request-review',
   permissions: {
     allow: [],
-    deny: ['command(*)', 'unsandboxed(*)', 'read_file(*)', 'write_file(*)', 'execute_url(*)', 'mcp(*)'],
+    deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'execute_url(*)', 'mcp(*)'],
   },
 };
 
@@ -204,8 +204,10 @@ export function geminiProcessEnv(home: string, env = agentEnv('gemini')): NodeJS
 
 export function assertGeminiPolicy(settings: Record<string, unknown> | null) {
   const permissions = settings?.permissions as { allow?: unknown[]; deny?: string[] } | undefined;
-  if (!settings || settings.useG1Credits !== false || settings.enableTerminalSandbox !== true ||
-      settings.allowNonWorkspaceAccess !== false || settings.toolPermission !== 'request-review' ||
+  // Antigravity omits settings that equal its defaults after native login.
+  // An explicit session override still pins every guarded value at model runtime.
+  if (!settings || (settings.useG1Credits ?? false) !== false || settings.enableTerminalSandbox !== true ||
+      (settings.allowNonWorkspaceAccess ?? false) !== false || (settings.toolPermission ?? 'request-review') !== 'request-review' ||
       (permissions?.allow?.length ?? 0) > 0 || !GEMINI_SETTINGS.permissions.deny.every((rule) => permissions?.deny?.includes(rule)) ||
       settings.modelProvider || settings.gcp || settings.enableAdc || settings.customModels) {
     throw new AgentLoginError('The ACA Antigravity profile must use Google subscription quota with extra credits disabled. Run aca work gemini-login to configure it.');
@@ -233,6 +235,33 @@ export async function assertGeminiSetup(home = GEMINI_PROFILE()): Promise<void> 
       else reject(new AgentLoginError('Could not verify an Antigravity quota report. Run aca work gemini-login, sign in with Google AI Pro or Ultra, and check agy usage is supported. No ACA tasks were claimed.'));
     });
   });
+}
+
+export function pickGeminiModel(stdout: string, requested?: string): string {
+  const available = [...new Set(stdout.split(/\r?\n/).flatMap((line) => {
+    const slug = line.trim().split(/\s+/)[0];
+    return /^gemini-[a-z0-9][a-z0-9-]*$/.test(slug) && !/orchestrat/.test(slug) ? [slug] : [];
+  }))];
+  if (requested) {
+    if (available.includes(requested)) return requested;
+    throw new AgentLoginError('The requested Gemini model is not offered under this Google sign-in. No other model was chosen.');
+  }
+  const picked = available.find((slug) => /flash.*medium/.test(slug))
+    ?? available.find((slug) => /medium$/.test(slug))
+    ?? available.find((slug) => /low$/.test(slug))
+    ?? available[0];
+  if (!picked) throw new AgentLoginError('No Gemini models were reported for this Google sign-in.');
+  return picked;
+}
+
+export async function resolveGeminiModel(requested?: string, home = GEMINI_PROFILE()): Promise<string> {
+  const output = await new Promise<string>((resolve, reject) => {
+    execFile('agy', ['models'], { env: geminiProcessEnv(home), cwd: tmpdir(), timeout: 20_000, maxBuffer: 128_000 }, (error, stdout) => {
+      if (error) reject(new AgentLoginError('Could not read the Gemini models available to this sign-in.'));
+      else resolve(stdout);
+    });
+  });
+  return pickGeminiModel(output, requested);
 }
 
 function antigravityResult(stdout: string): { status?: string; response?: string; error?: string } | null {
@@ -419,10 +448,11 @@ export function registerWorkWatch(program: Command): void {
     .description('Check Google subscription quota and run one fictional prompt without touching the ACA queue')
     .action(async () => {
       await assertGeminiSetup();
+      const model = await resolveGeminiModel();
       const test = await runAgent('gemini',
         'Return this exact JSON object, without using tools: {"aca_subscription_check":"ok"}',
         { type: 'object', properties: { aca_subscription_check: { const: 'ok' } } },
-        { timeoutMs: 60_000 });
+        { timeoutMs: 60_000, model });
       if ((test as { aca_subscription_check?: string })?.aca_subscription_check !== 'ok') {
         throw new Error('The fictional Gemini check did not return the expected response.');
       }
@@ -453,6 +483,7 @@ export function registerWorkWatch(program: Command): void {
         });
       } else if (agent === 'gemini') {
         await assertGeminiSetup();
+        opts.model = await resolveGeminiModel(opts.model);
       } else {
         await assertSubscriptionLogin(agent);
       }

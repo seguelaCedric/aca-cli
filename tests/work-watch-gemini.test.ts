@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fnRequest } from '../src/api.js';
-import { agentArgs, agentEnv, assertGeminiPolicy, GEMINI_SETTINGS, geminiFailure, geminiProcessEnv, parseAgentOutput, registerWorkWatch } from '../src/commands/work-watch.js';
+import { agentArgs, agentEnv, assertGeminiPolicy, GEMINI_SETTINGS, geminiFailure, geminiProcessEnv, parseAgentOutput, pickGeminiModel, registerWorkWatch } from '../src/commands/work-watch.js';
 
 vi.mock('node:child_process', () => ({ execFile: vi.fn(), spawn: vi.fn() }));
 vi.mock('node:os', async (importOriginal) => {
@@ -37,9 +37,12 @@ function setupProfile(settings = GEMINI_SETTINGS) {
 function fakeGemini(stdout: string, exitCode: number) {
   vi.mocked(execFile).mockImplementation((agent, args, opts, cb) => {
     expect(agent).toBe('agy');
-    expect(args).toEqual(['usage','--json']);
     expect(opts.env?.GEMINI_API_KEY).toBeUndefined();
-    cb(null, JSON.stringify({status:'SUCCESS',response:'Gemini quota: 95% remaining'}), '');
+    if (args?.[0] === 'models') cb(null, 'gemini-4-hydrogen-medium\tGoogle Gemini', '');
+    else {
+      expect(args).toEqual(['usage','--json']);
+      cb(null, JSON.stringify({status:'SUCCESS',response:'Gemini quota: 95% remaining'}), '');
+    }
   });
   vi.mocked(spawn).mockImplementation((agent, args, opts) => {
     expect(agent).toBe('agy');
@@ -80,7 +83,14 @@ describe('Antigravity subscription watcher', () => {
       '--input-format','stream-json','--output-format','stream-json','--mode=plan','--sandbox','--disable-slash-commands','--settings',JSON.stringify(GEMINI_SETTINGS),'--model','gemini-example',
     ]);
   });
+  it('chooses a model offered to the signed-in user and never substitutes an explicit choice', () => {
+    const available = 'claude-sample\tOther provider\ngemini-4-hydrogen-high\tHigh\ngemini-4-hydrogen-medium\tMedium';
+    expect(pickGeminiModel(available)).toBe('gemini-4-hydrogen-medium');
+    expect(pickGeminiModel(available, 'gemini-4-hydrogen-high')).toBe('gemini-4-hydrogen-high');
+    expect(() => pickGeminiModel(available, 'gemini-unknown')).toThrow('No other model');
+  });
   it('rejects metered configuration or weakened permissions', () => {
+    expect(() => assertGeminiPolicy({enableTerminalSandbox:true,permissions:{deny:GEMINI_SETTINGS.permissions.deny}})).not.toThrow();
     expect(() => assertGeminiPolicy({...GEMINI_SETTINGS,useG1Credits:true})).toThrow('quota');
     expect(() => assertGeminiPolicy({...GEMINI_SETTINGS,modelProvider:'gemini'})).toThrow('quota');
     expect(() => assertGeminiPolicy({...GEMINI_SETTINGS,permissions:{allow:['command(*)'],deny:[]}})).toThrow('quota');
