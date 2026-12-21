@@ -52,4 +52,91 @@ describe('table commands', () => {
     await expect(run('columns', 'update', 'table-id', 'column-id', '--file', '-')).rejects.toThrow('Expected a column JSON object.');
     expect(fnRequest).not.toHaveBeenCalled();
   });
+
+  it('creates, shows, updates, and deletes a table', async () => {
+    await run('create', 'Q1 Prospects', '--description', 'Target accounts');
+    expect(fnRequest).toHaveBeenCalledWith('POST', 'api-tables', {}, { name: 'Q1 Prospects', description: 'Target accounts' });
+
+    await run('show', 'table-id');
+    expect(fnRequest).toHaveBeenCalledWith('GET', 'api-tables', { resource: 'table', table_id: 'table-id' });
+
+    await run('update', 'table-id', '--name', 'Q2 Prospects', '--status', 'active');
+    expect(fnRequest).toHaveBeenCalledWith('PATCH', 'api-tables', { table_id: 'table-id' }, { name: 'Q2 Prospects', status: 'active' });
+
+    await run('delete', 'table-id');
+    expect(fnRequest).toHaveBeenCalledWith('DELETE', 'api-tables', { table_id: 'table-id' });
+  });
+
+  it('creates a table with columns and rows from stdin JSON', async () => {
+    const spec = { name: 'Signals', columns: [{ name: 'Company', type: 'text' }], rows: [{ company: 'Acme' }] };
+    vi.mocked(readStdinIfPiped).mockResolvedValue(JSON.stringify(spec));
+    await run('create', '--file', '-');
+    expect(fnRequest).toHaveBeenCalledWith('POST', 'api-tables', {}, spec);
+  });
+
+  it('deletes, runs, lists runs, and stops table columns', async () => {
+    await run('columns', 'delete', 'table-id', 'column-id');
+    expect(fnRequest).toHaveBeenCalledWith('DELETE', 'api-tables', { table_id: 'table-id', column_id: 'column-id' });
+
+    await run('columns', 'run', 'table-id', 'column-id', '--scope', 'rows', '--row-ids', '1,2,3', '--limit', '10');
+    expect(fnRequest).toHaveBeenCalledWith(
+      'POST',
+      'api-tables',
+      { resource: 'run', table_id: 'table-id', column_id: 'column-id' },
+      { scope: 'rows', row_ids: [1, 2, 3], row_limit: 10 },
+    );
+
+    await run('columns', 'runs', 'table-id', '--column-id', 'column-id');
+    expect(fnRequest).toHaveBeenCalledWith('GET', 'api-tables', { resource: 'runs', table_id: 'table-id', column_id: 'column-id' });
+
+    await run('columns', 'stop', 'table-id', 'column-id');
+    expect(fnRequest).toHaveBeenCalledWith('DELETE', 'api-tables', { resource: 'run', table_id: 'table-id', column_id: 'column-id', run_id: undefined });
+  });
+
+  it('lists, adds, updates, and deletes table rows', async () => {
+    vi.mocked(fnRequest).mockResolvedValueOnce({ data: [{ id: 1, data: { company: 'Acme' } }], next_cursor: null, has_more: false });
+    await run('rows', 'ls', 'table-id', '--limit', '20', '--fields', 'company');
+    expect(fnRequest).toHaveBeenCalledWith('GET', 'api-tables', {
+      resource: 'rows',
+      table_id: 'table-id',
+      limit: '20',
+      cursor: undefined,
+      fields: 'company',
+      filters: undefined,
+    });
+
+    vi.mocked(readStdinIfPiped).mockResolvedValue(JSON.stringify([{ company: 'Acme', email: 'a@acme.com' }]));
+    await run('rows', 'add', 'table-id', '--file', '-');
+    expect(fnRequest).toHaveBeenCalledWith(
+      'POST',
+      'api-tables',
+      { resource: 'rows', table_id: 'table-id' },
+      { rows: [{ company: 'Acme', email: 'a@acme.com' }], auto_create_columns: true },
+    );
+
+    await run('rows', 'update', 'table-id', '42', '--data', '{"company":"Beta"}');
+    expect(fnRequest).toHaveBeenCalledWith(
+      'PATCH',
+      'api-tables',
+      { resource: 'rows', table_id: 'table-id', row_id: '42' },
+      { company: 'Beta' },
+    );
+
+    await run('rows', 'delete', 'table-id', '--row-ids', '42,43');
+    expect(fnRequest).toHaveBeenCalledWith('DELETE', 'api-tables', {
+      resource: 'rows',
+      table_id: 'table-id',
+      row_ids: '42,43',
+    });
+  });
+
+  it('promotes table rows to CRM contacts', async () => {
+    await run('promote', 'table-id', '--preview', '--require-email', '--new-list-name', 'Hot Leads');
+    expect(fnRequest).toHaveBeenCalledWith(
+      'POST',
+      'api-tables',
+      { resource: 'promote', table_id: 'table-id' },
+      { preview: true, require_email: true, new_list_name: 'Hot Leads' },
+    );
+  });
 });
